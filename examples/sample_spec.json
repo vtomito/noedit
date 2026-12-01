@@ -1,0 +1,36 @@
+{
+  "title": "Sample Talking-Head Edit",
+  "source": "/path/to/source.mp4",
+  "transcript": "/path/to/transcript.json",
+  "outDir": "./out",
+  "outName": "edited.mp4",
+  "output": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30
+  },
+  "cuts": [
+    {"scene": 1, "src_a": 2.0, "src_b": 25.0},
+    {"scene": 2, "src_a": 28.0, "src_b": 60.0, "transition": "dissolve", "dissolve_sec": 0.4}
+  ],
+  "audio": {
+    "master_lufs": -14.0,
+    "bgm": [],
+    "sfx": []
+  },
+  "camera": {
+    "anchor": [960, 420],
+    "zooms": [
+      {"seg": 0, "z0": 1.0, "z1": 1.12, "t0": 4.0, "t1": 6.0, "desc": "Key point zoom"}
+    ]
+  },
+  "captions": {
+    "items": [
+      {"src_a": 2.2, "src_b": 5.0, "text": "Here is the opening line", "style": "normal"},
+      {"src_a": 5.2, "src_b": 8.0, "text": "This is the key takeaway", "style": "red", "highlight": "key takeaway"}
+    ],
+    "extras": [
+      {"id": "note_1", "kind": "quote_card", "src_a": 5.2, "src_b": 8.0, "header": "NOTE", "lines": ["Clean JSON-driven overlays"], "pos": [1260, 100]}
+    ]
+  }
+}

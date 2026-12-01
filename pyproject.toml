@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "noedit"
+version = "0.1.0"
+description = "Open-source FFmpeg + Pillow video assembly engine for AI agents. Turn a single edit_spec.json into edited talking-head MP4s with cuts, captions, eye-locked zoom, and LUFS audio. By vTomito."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+authors = [
+    {name = "vTomito"},
+]
+keywords = ["ai-video-editor", "ffmpeg", "claude-code", "codex", "ai-agent", "video-editing", "subtitles", "lufs", "vtomito"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "pillow>=10.0.0",
+]
+
+[project.urls]
+Homepage = "https://vtomito.com"
+Repository = "https://github.com/vtomito/noedit"
+Issues = "https://github.com/vtomito/noedit/issues"
+
+[project.scripts]
+noedit = "noedit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
