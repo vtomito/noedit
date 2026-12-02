@@ -864,7 +864,7 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         return out_items
 
     if kind == "chapter_title":
-        # Clean chapter heading: 'persistent' (top-left subtle), 'brief' (top-left crisp), or 'bridge' (center 62% dim)
+        # Clean chapter heading: 'persistent' (top-left subtle), 'brief' (top-left crisp), or 'bridge' (centered dim)
         p = ovr_dir / f"ex_{eid}.png"
         img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         mode = str(ex.get("mode") or "persistent").lower()
@@ -893,7 +893,7 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             d.rectangle([0, 0, W, H], fill=(10, 12, 16, dim_a))
             f_num = ImageFont.truetype(fonts["paths"]["medium"], round(24 * sc))
             f_tit = ImageFont.truetype(fonts["paths"]["bold"], round(58 * sc))
-            cy_mid = int(H * float(ex.get("y_ratio", 0.62)))
+            cy_mid = int(H * float(ex.get("y_ratio", 0.50)))
             tw, th, tbb = _text_size(d, title, f_tit)
             sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
             ImageDraw.Draw(sh).text(

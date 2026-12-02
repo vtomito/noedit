@@ -26,10 +26,10 @@ Run directly with `uvx` (no global install needed) or install via `pip`:
 
 ```bash
 # Option A: uvx (recommended)
-uvx --from git+https://github.com/vtomito/noedit@v0.1.1 noedit schema
+uvx --from git+https://github.com/vtomito/noedit@v0.1.2 noedit schema
 
 # Option B: pip
-pip install git+https://github.com/vtomito/noedit@v0.1.1
+pip install git+https://github.com/vtomito/noedit@v0.1.2
 noedit schema
 ```
 
@@ -89,7 +89,7 @@ noedit schema
 - **순수 조립 엔진**: LLM 호출이나 API 키 없이 `edit_spec.json`의 파라미터 그대로 컷, 오디오 마스터링, 카메라 확대, 자막 오버레이, 장면 분할 렌더, 부분 수정(`patch`)을 실행합니다.
 - **비토미토(vTomito)**: 원본 영상을 바로 편집할 수 있는 구성안으로 정리해 주는 AI 영상 기획 플랫폼 [vtomito.com](https://vtomito.com)에서 만든 오픈소스 프로젝트입니다.
 - **에이전트 스킬 설치**: `npx skills add vtomito/noedit`
-- **바로 실행**: `uvx --from git+https://github.com/vtomito/noedit@v0.1.1 noedit schema`
+- **바로 실행**: `uvx --from git+https://github.com/vtomito/noedit@v0.1.2 noedit schema`
 
 ## License
 

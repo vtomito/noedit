@@ -135,7 +135,7 @@ SPEC_SCHEMA = {
                     "text": "Text payload for emotion, typing, counter, or chapter_title",
                     "number": "Optional chapter index string for chapter_title (e.g. '02')",
                     "title": "Chapter heading text for chapter_title",
-                    "mode": "Layout mode for chapter_title: 'persistent' (top-left subtle, default), 'brief' (top-left crisp), or 'bridge' (center 62% dim)",
+                    "mode": "Layout mode for chapter_title: 'persistent' (top-left subtle, default), 'brief' (top-left crisp), or 'bridge' (centered dim)",
                     "header": "Card header for quote_card or single editorial_card",
                     "lines": "List of body lines for quote_card or single editorial_card",
                     "cards": "List of {header, lines, tone, color, src_t|out_t} for stacked editorial_card comparisons",
