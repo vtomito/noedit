@@ -25,7 +25,7 @@ Configure global defaults under `captions`:
 | `red` | Boxless (in `auto` mode) punchy emphasis. With `highlight`, only the target word enlarges in red along a matched baseline. | `{"src_a": 7.2, "src_b": 9.5, "text": "Just publish more often", "style": "red", "highlight": "publish more"}` |
 | `center_big` | Full-frame dim backdrop with large centered callout and underlined red highlight. | `{"src_a": 10.0, "src_b": 12.2, "text": "100 videos in one month", "style": "center_big", "highlight": "100 videos"}` |
 
-Optional `label` field adds a small badge above any main caption.
+Optional `label` field renders a clean boxless context tag (for example speaker name or `Q.`/`A.`) directly above the main subtitle with soft shadow and outline.
 
 ---
 
@@ -90,6 +90,24 @@ Clean sharp-edged centered cards ideal for single callouts or multi-card compari
 }
 ```
 
+### `chapter_title` (Chapter Headings & Section Bridges)
+Clean boxless chapter heading supporting three modes:
+- `"persistent"` (default): Subtle top-left chapter indicator (`02 | Title`) that stays unobtrusive across a full chapter.
+- `"brief"`: Crisp top-left two-line one-shot heading (`02` above bold title) for 3 to 4 second chapter intros.
+- `"bridge"`: Centered dimmed section title placed at 62% height (keeping speaker eyes unobstructed) for 1.5 to 2 second transitions.
+
+```json
+{
+  "id": "ch_2",
+  "kind": "chapter_title",
+  "mode": "persistent",
+  "number": "02",
+  "title": "Why consistency wins",
+  "src_a": 32.0,
+  "src_b": 68.0
+}
+```
+
 ### `repeat_counter` (Incremental Counter)
 Boxless punchy counter that scales up smoothly on each repetition (`scale_step`, `max_scale`, optional `boxed: true`).
 
@@ -134,4 +152,5 @@ Locks the left start edge so the final phrase lands dead-center on screen, while
 - **본 자막 (`normal`, `bold`, `red`, `center_big`)**: 기본(`box_style: "auto"`)은 일반/굵은 자막에 플랫 다크 박스를 쓰고, 빨간 강조(`red`)와 카운터(`repeat_counter`)는 배경 박스 없이 깔끔한 외곽선/그림자로 얹습니다.
 - **설명과 주석 (`quote_card`)**: 직각 얇은 코너/1px 외곽선/박스 없는 순수 각주(`frame`), 8종 테마(`white`, `gold`, `cream`, `black_dark`, `black_light`, `outline_dark`, `outline_gold`, `outline_light`), 4종 제목 분리(`micro`, `rule`, `accent`, `space`), 글자 양별 자동 여백, `*` 시작 시 자동 위첨자 각주를 지원합니다.
 - **카드뉴스 비교 (`editorial_card`)**: 단독 카드 또는 2장 이상 비교 스택, `src_t` 순차 등장, 라이트/다크 테마, 중앙 딤 또는 옆 배치를 지원합니다.
+- **챕터 소제목과 문맥 태그 (`chapter_title`, `label`)**: 좌상단 상시 은은 유지(`persistent`), 좌상단 1회성 선명(`brief`), 중앙 62% 장 제목(`bridge`) 3종을 지원하며, 본 자막 위 `label`은 박스 없는 짧은 화자/Q&A 태그로 렌더됩니다.
 - **순차 나열 (`typing`, `enumerate`)**: 마지막 단계가 영상 정중앙에 오도록 왼쪽 시작점을 고정한 채, 단어가 붙을 때마다 박스 오른쪽만 자연스럽게 늘어납니다.

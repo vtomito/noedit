@@ -26,10 +26,10 @@ Run directly with `uvx` (no global install needed) or install via `pip`:
 
 ```bash
 # Option A: uvx (recommended)
-uvx --from git+https://github.com/vtomito/noedit@v0.1.0 noedit schema
+uvx --from git+https://github.com/vtomito/noedit@v0.1.1 noedit schema
 
 # Option B: pip
-pip install git+https://github.com/vtomito/noedit@v0.1.0
+pip install git+https://github.com/vtomito/noedit@v0.1.1
 noedit schema
 ```
 
@@ -67,7 +67,7 @@ Full reference and copy-paste JSON snippets: **[docs/STYLES.md](docs/STYLES.md)*
 - **Frame-accurate timeline & checks**: Trim segments from source timestamps (`src_a`, `src_b`), pitch-preserving speed ramps, cross-dissolve transitions, transcript word-clip detection at cut boundaries, and optional target duration tolerance checks.
 - **Loudness-calibrated audio mastering**: Seam crossfades at cuts, automatic multi-speaker leveling, pre-mix voice headroom normalization, multi-track BGM with configurable ducking and crossfades, `ebur128` momentary-loudness SFX calibration relative to local voice, and final LUFS / true-peak limiting.
 - **Anchor-locked camera motion**: Smooth oversampled zoom anchored to configurable subject coordinates (`camera.anchor` / `camera.eye`), optional handheld motion, and configurable max-scale guards.
-- **Captions, overlays & pre-render QA**: 16:9 and 9:16 RGBA PNG rendering with Pillow (main subtitles, bold/red emphasis, `center_big` dimmed callouts, top labels, emotion callouts, corner-framed quote cards, editorial comparison cards, repeat counters, stretch text, typing, and enumerate) plus automated checks for timing overlap, cut-boundary crossings, max width, custom banned characters, and representative preview stills (`work/stills/*.jpg`).
+- **Captions, overlays & pre-render QA**: 16:9 and 9:16 RGBA PNG rendering with Pillow (main subtitles, bold/red emphasis, `center_big` dimmed callouts, boxless top context labels, chapter titles, emotion callouts, corner-framed quote cards, editorial comparison cards, repeat counters, stretch text, typing, and enumerate) plus automated checks for timing overlap, cut-boundary crossings, max width, custom banned characters, and representative preview stills (`work/stills/*.jpg`).
 - **Fast chunked rendering & patching**: Scene-level parallel encoding with automatic hardware-encoder probing and `libx264` fallback, lossless stream-copy `concat`, `--scene N` partial scene swaps, and `--audio-only` (`-c:v copy`) audio swaps.
 
 ## Local Development
@@ -89,7 +89,7 @@ noedit schema
 - **순수 조립 엔진**: LLM 호출이나 API 키 없이 `edit_spec.json`의 파라미터 그대로 컷, 오디오 마스터링, 카메라 확대, 자막 오버레이, 장면 분할 렌더, 부분 수정(`patch`)을 실행합니다.
 - **비토미토(vTomito)**: 원본 영상을 바로 편집할 수 있는 구성안으로 정리해 주는 AI 영상 기획 플랫폼 [vtomito.com](https://vtomito.com)에서 만든 오픈소스 프로젝트입니다.
 - **에이전트 스킬 설치**: `npx skills add vtomito/noedit`
-- **바로 실행**: `uvx --from git+https://github.com/vtomito/noedit@v0.1.0 noedit schema`
+- **바로 실행**: `uvx --from git+https://github.com/vtomito/noedit@v0.1.1 noedit schema`
 
 ## License
 

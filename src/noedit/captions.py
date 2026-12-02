@@ -196,7 +196,7 @@ def load_fonts(spec_fonts: dict, scale: float = 1.0) -> dict:
         "main_bold": ImageFont.truetype(p_bold, round(54 * scale)),
         "red": ImageFont.truetype(p_bold, round(62 * scale)),
         "center": ImageFont.truetype(p_bold, round(76 * scale)),
-        "label": ImageFont.truetype(p_med, round(28 * scale)),
+        "label": ImageFont.truetype(p_bold, round(28 * scale)),
         "hand": ImageFont.truetype(p_hand, round(64 * scale)),
         "card_hd": ImageFont.truetype(p_bold, round(23 * scale)),
         "card_tx": ImageFont.truetype(p_main, round(26 * scale)),
@@ -440,11 +440,18 @@ def _render_sub_png(
         )
 
     if sub.get("label"):
-        lb = sub["label"]
+        lb = str(sub["label"])
         lw, lh, lbb = _text_size(draw, lb, fonts["label"])
-        lcy = y0 - 28
-        draw.rounded_rectangle([W / 2 - lw / 2 - 18, lcy - lh / 2 - 9, W / 2 + lw / 2 + 18, lcy + lh / 2 + 9], radius=8, fill=(24, 28, 36, 210))
-        draw.text((W / 2 - lw / 2, lcy - lh / 2 - lbb[1]), lb, font=fonts["label"], fill=(215, 224, 236, 255))
+        ly = (y0 - lh - 16) if not use_clean else (y_center - vis_h / 2 - lh - 20)
+        img = _draw_shadow_text(
+            img,
+            W / 2 - lw / 2 - lbb[0],
+            ly - lbb[1],
+            lb,
+            fonts["label"],
+            (240, 244, 252, 245),
+            stroke_w=2,
+        )
 
     img.save(out_path)
     return float(tw)
@@ -855,6 +862,87 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
                 "text": " ".join(texts_acc),
             })
         return out_items
+
+    if kind == "chapter_title":
+        # Clean chapter heading: 'persistent' (top-left subtle), 'brief' (top-left crisp), or 'bridge' (center 62% dim)
+        p = ovr_dir / f"ex_{eid}.png"
+        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        mode = str(ex.get("mode") or "persistent").lower()
+        num = str(ex.get("number") or "").strip()
+        title = str(ex.get("title") or ex.get("text") or "").strip()
+        if not title and not num:
+            return []
+
+        is_vert = H > W
+        sc = 0.85 if is_vert else 1.0
+        d = ImageDraw.Draw(img)
+
+        def _draw_tracked(im, x0, y0, s, fnt, fill, trk):
+            dd = ImageDraw.Draw(im)
+            cx = x0
+            for ch in s:
+                im = _draw_shadow_text(im, cx, y0, ch, fnt, fill, stroke_w=1)
+                cx += dd.textlength(ch, font=fnt) + trk
+            return im
+
+        def _tracked_w(s, fnt, trk):
+            return sum(d.textlength(ch, font=fnt) for ch in s) + trk * max(0, len(s) - 1)
+
+        if mode == "bridge":
+            dim_a = int(ex.get("dim_alpha", 148))
+            d.rectangle([0, 0, W, H], fill=(10, 12, 16, dim_a))
+            f_num = ImageFont.truetype(fonts["paths"]["medium"], round(24 * sc))
+            f_tit = ImageFont.truetype(fonts["paths"]["bold"], round(58 * sc))
+            cy_mid = int(H * float(ex.get("y_ratio", 0.62)))
+            tw, th, tbb = _text_size(d, title, f_tit)
+            sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            ImageDraw.Draw(sh).text(
+                (W / 2 - tw / 2 - tbb[0], cy_mid - th / 2 - tbb[1] + 5),
+                title, font=f_tit, fill=(0, 0, 0, 215),
+            )
+            sh = sh.filter(ImageFilter.GaussianBlur(14))
+            img = Image.alpha_composite(img, sh)
+            if num:
+                nw = _tracked_w(num, f_num, 5.0)
+                _, nh, nbb = _text_size(d, num, f_num)
+                img = _draw_tracked(
+                    img, W / 2 - nw / 2, cy_mid - th / 2 - nh - 22 - nbb[1],
+                    num, f_num, (225, 232, 245, 205), 5.0,
+                )
+            ImageDraw.Draw(img).text(
+                (W / 2 - tw / 2 - tbb[0], cy_mid - th / 2 - tbb[1]),
+                title, font=f_tit, fill=(255, 255, 255, 255),
+            )
+        elif mode == "brief":
+            px, py = ex.get("pos") or [int(W * 0.04), int(H * 0.056)]
+            f_tag = ImageFont.truetype(fonts["paths"]["medium"], round(20 * sc))
+            f_tit = ImageFont.truetype(fonts["paths"]["bold"], round(36 * sc))
+            yy = py
+            if num:
+                _, nh, nbb = _text_size(d, num, f_tag)
+                img = _draw_tracked(img, px, yy - nbb[1], num, f_tag, (230, 236, 245, 200), 2.5)
+                yy += nh + 10
+            if title:
+                _, _, tbb = _text_size(d, title, f_tit)
+                img = _draw_shadow_text(img, px - tbb[0], yy - tbb[1], title, f_tit, (255, 255, 255, 255), stroke_w=2)
+        else:  # persistent (top-left subtle)
+            px, py = ex.get("pos") or [int(W * 0.04), int(H * 0.059)]
+            f_num = ImageFont.truetype(fonts["paths"]["bold"], round(25 * sc))
+            f_tit = ImageFont.truetype(fonts["paths"]["medium"], round(28 * sc))
+            cur_x = float(px)
+            _, th, tbb = _text_size(d, title or num, f_tit)
+            if num:
+                nw, _, nbb = _text_size(d, num, f_num)
+                img = _draw_shadow_text(img, cur_x - nbb[0], py - nbb[1] + 2, num, f_num, (220, 228, 240, 185), stroke_w=1)
+                cur_x += nw + 16
+                if title:
+                    ImageDraw.Draw(img).line([(cur_x, py + 3), (cur_x, py + th - 1)], fill=(255, 255, 255, 100), width=1)
+                    cur_x += 16
+            if title:
+                img = _draw_shadow_text(img, cur_x - tbb[0], py - tbb[1], title, f_tit, (245, 248, 255, 220), stroke_w=1)
+
+        img.save(p)
+        return [{"id": eid, "kind": kind, "a": round(a, 3), "b": round(b, 3), "png": str(p), "fade": 0.18, "text": f"{num} {title}".strip()}]
 
     return []
 
