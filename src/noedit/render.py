@@ -222,10 +222,10 @@ def render_unit(unit: dict, spec: dict, timeline: dict, caps: dict, cam_meta: di
         for ri, idxs in enumerate(runs):
             rlbl = f"rn{ri}"
             if len(idxs) == 1:
-                fc.append(f"[sg{idxs[0]}]copy[{rlbl}]")
+                fc.append(f"[sg{idxs[0]}]fps={FPS}[{rlbl}]")
             else:
                 c_in = "".join(f"[sg{k}]" for k in idxs)
-                fc.append(f"{c_in}concat=n={len(idxs)}:v=1:a=0,setpts=PTS-STARTPTS[{rlbl}]")
+                fc.append(f"{c_in}concat=n={len(idxs)}:v=1:a=0,setpts=PTS-STARTPTS,fps={FPS}[{rlbl}]")
             run_labels.append(rlbl)
             run_frames.append(sum(segs[k]["out_fb"] - segs[k]["out_fa"] for k in idxs))
 
@@ -236,7 +236,7 @@ def render_unit(unit: dict, spec: dict, timeline: dict, caps: dict, cam_meta: di
             off_sec = (cur_frames - ov_fr) / FPS
             xf_dur = ov_fr / FPS
             nxt_lbl = f"xf{ri}"
-            fc.append(f"[{cur_lbl}][{run_labels[ri]}]xfade=transition=fade:duration={xf_dur:.4f}:offset={off_sec:.4f},setpts=PTS-STARTPTS[{nxt_lbl}]")
+            fc.append(f"[{cur_lbl}][{run_labels[ri]}]xfade=transition=fade:duration={xf_dur:.4f}:offset={off_sec:.4f},setpts=PTS-STARTPTS,fps={FPS}[{nxt_lbl}]")
             cur_lbl = nxt_lbl
             cur_frames = cur_frames + run_frames[ri] - ov_fr
         fc.append(f"[{cur_lbl}]copy[base]")
@@ -273,7 +273,7 @@ def render_unit(unit: dict, spec: dict, timeline: dict, caps: dict, cam_meta: di
         "-pix_fmt", "yuv420p",
         str(out_path),
     ]
-    subprocess.check_call(cmd)
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
     nb = int(subprocess.check_output(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
          "-show_entries", "stream=nb_read_packets", "-of", "default=noprint_wrappers=1:nokey=1", str(out_path)],
@@ -354,7 +354,7 @@ def extract_risk_stills(spec: dict, timeline: dict, caps: dict, work_dir: Path) 
             fc.append(f"[{cur}][{idx}:v]overlay=0:0:format=auto[{nxt}]")
             cur = nxt
         cmd += ["-filter_complex", ";".join(fc), "-map", f"[{cur}]", "-frames:v", "1", "-q:v", "2", str(out_jpg)]
-        subprocess.check_call(cmd)
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
         saved.append(str(out_jpg))
     return saved
 
@@ -383,7 +383,7 @@ def mux_chunks(units: list[dict], chunks_dir: Path, master_wav: str, out_mp4: Pa
             "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
             "-shortest", "-movflags", "+faststart", str(out_mp4),
         ]
-    subprocess.check_call(cmd)
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
 def render_all(spec: dict, timeline: dict, caps: dict, master_wav: str, work_dir: Path, out_mp4: Path, only_scenes: set[int] | None = None) -> dict:
