@@ -279,22 +279,27 @@ def _draw_segmented_line(
     return total_w, vis_h
 
 
-def _draw_shadow_text(img: Image.Image, x: float, y: float, txt: str, fnt, fill, stroke_w: int = 1) -> Image.Image:
+def _px(val: float, rs: float, lo: int = 1) -> int:
+    return max(lo, int(round(val * rs)))
+
+
+def _draw_shadow_text(img: Image.Image, x: float, y: float, txt: str, fnt, fill, stroke_w: int = 1, rs: float = 1.0) -> Image.Image:
     sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    sw = _px(stroke_w, rs)
     ImageDraw.Draw(sh).text(
-        (x + 1, y + 2), txt, font=fnt, fill=(0, 0, 0, 195),
-        stroke_width=stroke_w + 1, stroke_fill=(0, 0, 0, 175),
+        (x + _px(1, rs), y + _px(2, rs)), txt, font=fnt, fill=(0, 0, 0, 195),
+        stroke_width=sw + _px(1, rs), stroke_fill=(0, 0, 0, 175),
     )
-    sh = sh.filter(ImageFilter.GaussianBlur(5))
+    sh = sh.filter(ImageFilter.GaussianBlur(max(1.0, 5.0 * rs)))
     img = Image.alpha_composite(img, sh)
     ImageDraw.Draw(img).text(
         (x, y), txt, font=fnt, fill=fill,
-        stroke_width=stroke_w, stroke_fill=(10, 12, 16, 175),
+        stroke_width=sw, stroke_fill=(10, 12, 16, 175),
     )
     return img
 
 
-def _draw_quote_header(img: Image.Image, x: float, y: float, text: str, fnt, fnt_star, fill, tracking: float = 0.0, use_shadow: bool = True):
+def _draw_quote_header(img: Image.Image, x: float, y: float, text: str, fnt, fnt_star, fill, tracking: float = 0.0, use_shadow: bool = True, rs: float = 1.0):
     """Draw quote_card header with optional leading '*' rendered as a clean top-aligned footnote asterisk."""
     d = ImageDraw.Draw(img)
     cx = x
@@ -302,12 +307,12 @@ def _draw_quote_header(img: Image.Image, x: float, y: float, text: str, fnt, fnt
     if text.startswith("*"):
         _, _, sbb = _text_size(d, "*", fnt_star)
         # Align top of asterisk cleanly near the top shoulder of the header text
-        sy = y - sbb[1] - 1
+        sy = y - sbb[1] - _px(1, rs)
         if use_shadow:
-            img = _draw_shadow_text(img, cx - sbb[0], sy, "*", fnt_star, fill, stroke_w=1)
+            img = _draw_shadow_text(img, cx - sbb[0], sy, "*", fnt_star, fill, stroke_w=1, rs=rs)
         else:
             ImageDraw.Draw(img).text((cx - sbb[0], sy), "*", font=fnt_star, fill=fill)
-        cx += d.textlength("*", font=fnt_star) + 2
+        cx += d.textlength("*", font=fnt_star) + _px(2, rs)
         rest = text[1:].lstrip() if text.startswith("* ") else text[1:]
 
     if not rest:
@@ -317,13 +322,13 @@ def _draw_quote_header(img: Image.Image, x: float, y: float, text: str, fnt, fnt
     if tracking > 0.05:
         for ch in rest:
             if use_shadow:
-                img = _draw_shadow_text(img, cx, ry, ch, fnt, fill, stroke_w=1)
+                img = _draw_shadow_text(img, cx, ry, ch, fnt, fill, stroke_w=1, rs=rs)
             else:
                 ImageDraw.Draw(img).text((cx, ry), ch, font=fnt, fill=fill)
             cx += d.textlength(ch, font=fnt) + tracking
     else:
         if use_shadow:
-            img = _draw_shadow_text(img, cx - rbb[0], ry, rest, fnt, fill, stroke_w=1)
+            img = _draw_shadow_text(img, cx - rbb[0], ry, rest, fnt, fill, stroke_w=1, rs=rs)
         else:
             ImageDraw.Draw(img).text((cx - rbb[0], ry), rest, font=fnt, fill=fill)
     return img
@@ -356,6 +361,7 @@ def _render_sub_png(
     box_style: str = "auto",
     red_rgba=(255, 79, 66, 255),
 ) -> float:
+    rs = min(W, H) / 1080.0
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     st = sub.get("style") or "normal"
@@ -369,19 +375,19 @@ def _render_sub_png(
         sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         sd = ImageDraw.Draw(sh)
         _draw_segmented_line(
-            sd, W / 2, big_cy + 5, txt,
+            sd, W / 2, big_cy + _px(5, rs), txt,
             fonts["center"], fonts["center"], hl,
             (0, 0, 0, 210), (0, 0, 0, 210),
-            underline_hl=bool(hl), ul_gap=13, ul_h=5, ul_col=(0, 0, 0, 180),
+            underline_hl=bool(hl), ul_gap=_px(13, rs), ul_h=_px(5, rs), ul_col=(0, 0, 0, 180),
         )
-        sh = sh.filter(ImageFilter.GaussianBlur(13))
+        sh = sh.filter(ImageFilter.GaussianBlur(max(1.0, 13.0 * rs)))
         img = Image.alpha_composite(img, sh)
         draw = ImageDraw.Draw(img)
         w_used, _ = _draw_segmented_line(
             draw, W / 2, big_cy, txt,
             fonts["center"], fonts["center"], hl,
             (255, 255, 255, 255), red_rgba,
-            underline_hl=bool(hl), ul_gap=13, ul_h=5, ul_col=red_rgba,
+            underline_hl=bool(hl), ul_gap=_px(13, rs), ul_h=_px(5, rs), ul_col=red_rgba,
         )
         img.save(out_path)
         return float(w_used)
@@ -393,23 +399,23 @@ def _render_sub_png(
         else:
             bf, hf = fonts["red"], fonts["red"]
             bc, hc = red_rgba, red_rgba
-        box_alpha, pad_x, pad_y, ul, ul_col = 210, 32, 16, False, red_rgba
+        box_alpha, pad_x, pad_y, ul, ul_col = 210, _px(32, rs), _px(16, rs), False, red_rgba
         use_clean = (eff_box in ("auto", "clean"))
     elif st == "bold":
         bf, hf = fonts["main_bold"], fonts["main_bold"]
         bc, hc = (255, 255, 255, 255), (255, 255, 255, 255)
-        box_alpha, pad_x, pad_y, ul, ul_col = 205, 30, 16, False, (255, 255, 255, 230)
+        box_alpha, pad_x, pad_y, ul, ul_col = 205, _px(30, rs), _px(16, rs), False, (255, 255, 255, 230)
         use_clean = (eff_box == "clean")
     else:
         bf = fonts["main"]
         hf = fonts["main_bold"] if hl else fonts["main"]
         bc = hc = (255, 255, 255, 255)
-        box_alpha, pad_x, pad_y, ul, ul_col = 196, 28, 15, bool(hl), (255, 255, 255, 235)
+        box_alpha, pad_x, pad_y, ul, ul_col = 196, _px(28, rs), _px(15, rs), bool(hl), (255, 255, 255, 235)
         use_clean = (eff_box == "clean")
 
     dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     _, _, tw, vis_h, _, _ = _measure_segmented_line(dummy, txt, bf, hf, hl, bc, hc, underline_hl=ul)
-    ul_extra = 11 if ul else 0
+    ul_extra = _px(11, rs) if ul else 0
     x0, x1 = W / 2 - tw / 2 - pad_x, W / 2 + tw / 2 + pad_x
     y0 = y_center - vis_h / 2 - pad_y
     y1 = y_center + vis_h / 2 + pad_y + ul_extra
@@ -419,30 +425,30 @@ def _render_sub_png(
         sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         sd = ImageDraw.Draw(sh)
         _draw_segmented_line(
-            sd, W / 2, text_cy + 4, txt, bf, hf, hl,
+            sd, W / 2, text_cy + _px(4, rs), txt, bf, hf, hl,
             (0, 0, 0, 225), (0, 0, 0, 225),
-            underline_hl=ul, ul_gap=9, ul_h=3, ul_col=(0, 0, 0, 200),
-            stroke_width=5, stroke_fill=(0, 0, 0, 200),
+            underline_hl=ul, ul_gap=_px(9, rs), ul_h=_px(3, rs), ul_col=(0, 0, 0, 200),
+            stroke_width=_px(5, rs), stroke_fill=(0, 0, 0, 200),
         )
-        sh = sh.filter(ImageFilter.GaussianBlur(9))
+        sh = sh.filter(ImageFilter.GaussianBlur(max(1.0, 9.0 * rs)))
         img = Image.alpha_composite(img, sh)
         draw = ImageDraw.Draw(img)
         _draw_segmented_line(
             draw, W / 2, text_cy, txt, bf, hf, hl, bc, hc,
-            underline_hl=ul, ul_gap=9, ul_h=3, ul_col=ul_col,
-            stroke_width=4, stroke_fill=(10, 12, 16, 230),
+            underline_hl=ul, ul_gap=_px(9, rs), ul_h=_px(3, rs), ul_col=ul_col,
+            stroke_width=_px(4, rs), stroke_fill=(10, 12, 16, 230),
         )
     else:
-        draw.rounded_rectangle([x0, y0, x1, y1], radius=12, fill=(14, 16, 20, box_alpha))
+        draw.rounded_rectangle([x0, y0, x1, y1], radius=_px(12, rs), fill=(14, 16, 20, box_alpha))
         _draw_segmented_line(
             draw, W / 2, text_cy, txt, bf, hf, hl, bc, hc,
-            underline_hl=ul, ul_gap=8, ul_h=3, ul_col=ul_col,
+            underline_hl=ul, ul_gap=_px(8, rs), ul_h=_px(3, rs), ul_col=ul_col,
         )
 
     if sub.get("label"):
         lb = str(sub["label"])
         lw, lh, lbb = _text_size(draw, lb, fonts["label"])
-        ly = (y0 - lh - 16) if not use_clean else (y_center - vis_h / 2 - lh - 20)
+        ly = (y0 - lh - _px(16, rs)) if not use_clean else (y_center - vis_h / 2 - lh - _px(20, rs))
         img = _draw_shadow_text(
             img,
             W / 2 - lw / 2 - lbb[0],
@@ -451,6 +457,7 @@ def _render_sub_png(
             fonts["label"],
             (240, 244, 252, 245),
             stroke_w=2,
+            rs=rs,
         )
 
     img.save(out_path)
@@ -458,7 +465,8 @@ def _render_sub_png(
 
 
 def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ovr_dir: Path, timeline: dict) -> list[dict]:
-    """Render secondary overlays (emotion, quote_card, repeat_counter, stretch, typing, enumerate) into timed PNG items."""
+    """Render secondary overlays (emotion, headline, quote_card, repeat_counter, stretch, typing, enumerate, editorial_card, chapter_title) into timed PNG items."""
+    rs = min(W, H) / 1080.0
     kind = ex.get("kind") or "emotion"
     eid = ex.get("id") or f"extra_{abs(hash(str(ex))) % 10000}"
     col = hex_to_rgba(ex.get("color") or "#9ED2FF", 255)
@@ -474,20 +482,21 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         px, py = ex.get("pos") or [int(W * 0.65), int(H * 0.36)]
         txt = ex["text"]
         tw, th, bb = _text_size(dummy, txt, fonts["hand"])
-        px = max(36, min(W - int(tw) - 48, int(px)))
+        px = max(_px(36, rs), min(W - int(tw) - _px(48, rs), int(px)))
         tx, ty = px - bb[0], py - bb[1]
         if ex.get("boxed", False):
             d = ImageDraw.Draw(img)
-            d.rounded_rectangle([px - 20, py - 12, px + tw + 20, py + th + 12], radius=12, fill=(14, 16, 20, 190))
+            bx, by = _px(20, rs), _px(12, rs)
+            d.rounded_rectangle([px - bx, py - by, px + tw + bx, py + th + by], radius=_px(12, rs), fill=(14, 16, 20, 190))
             d.text((tx, ty), txt, font=fonts["hand"], fill=col)
         else:
             sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-            ImageDraw.Draw(sh).text((tx + 2, ty + 4), txt, font=fonts["hand"], fill=(0, 0, 0, 210), stroke_width=4, stroke_fill=(0, 0, 0, 185))
-            sh = sh.filter(ImageFilter.GaussianBlur(8))
+            ImageDraw.Draw(sh).text((tx + _px(2, rs), ty + _px(4, rs)), txt, font=fonts["hand"], fill=(0, 0, 0, 210), stroke_width=_px(4, rs), stroke_fill=(0, 0, 0, 185))
+            sh = sh.filter(ImageFilter.GaussianBlur(max(1.0, 8.0 * rs)))
             img = Image.alpha_composite(img, sh)
             ImageDraw.Draw(img).text(
                 (tx, ty), txt, font=fonts["hand"], fill=col,
-                stroke_width=3, stroke_fill=(10, 13, 20, 215),
+                stroke_width=_px(3, rs), stroke_fill=(10, 13, 20, 215),
             )
         img.save(p)
         return [{"id": eid, "kind": kind, "a": round(a, 3), "b": round(b, 3), "png": str(p), "fade": 0.14, "text": txt}]
@@ -499,20 +508,21 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         if not lines:
             return []
         f_path = ex.get("font") or fonts["paths"]["bold"]
-        f_size = int(ex.get("font_size") or 64)
-        max_lw = float(ex.get("max_width_px") or (W - 110))
+        f_size = int(ex.get("font_size") or _px(64, rs))
+        min_f_size = _px(34, rs)
+        max_lw = float(ex.get("max_width_px") or (W - _px(110, rs)))
         base_col = hex_to_rgba(ex.get("text_color") or "#FFFFFF", 255)
         hl_col = hex_to_rgba(ex.get("accent_color") or "#FF4F42", 255)
         hl_word = ex.get("highlight")
         dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
-        while f_size > 34:
+        while f_size > min_f_size:
             fnt = ImageFont.truetype(f_path, f_size)
             if all(_text_size(dummy, ln, fnt)[0] <= max_lw for ln in lines):
                 break
             f_size -= 2
         fnt = ImageFont.truetype(f_path, f_size)
         line_h = int(round(f_size * 1.28))
-        cy_top = int(ex.get("y_center") or 205)
+        cy_top = int(ex.get("y_center") or int(round(H * (205.0 / 1920.0))))
         total_h = line_h * len(lines)
         start_y = cy_top - total_h / 2.0 + line_h / 2.0
         draw = ImageDraw.Draw(img)
@@ -526,7 +536,7 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         p = ovr_dir / f"ex_{eid}.png"
         img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         dummy = ImageDraw.Draw(img)
-        px, py = ex.get("pos") or [int(W * 0.66), 96]
+        px, py = ex.get("pos") or [int(W * 0.66), _px(96, rs)]
         hd = ex.get("header") or ""
         lines = ex.get("lines") or []
 
@@ -551,41 +561,42 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         else:
             auto_px, auto_py, auto_lg = 36, 28, 14
 
-        pad_x = int(ex.get("pad_x") or auto_px)
-        pad_y = int(ex.get("pad_y") or auto_py)
-        line_gap = int(ex.get("line_gap") or auto_lg)
+        pad_x = int(ex.get("pad_x") or _px(auto_px, rs))
+        pad_y = int(ex.get("pad_y") or _px(auto_py, rs))
+        line_gap = int(ex.get("line_gap") or _px(auto_lg, rs))
 
         is_vert = H > W
-        sc = 0.88 if is_vert else 1.0
+        sc = (0.88 if is_vert else 1.0) * rs
         if header_style == "micro":
-            f_hd = ImageFont.truetype(fonts["paths"]["medium"], round(19 * sc))
-            f_star = ImageFont.truetype(fonts["paths"]["medium"], round(15 * sc))
-            tracking = 1.2
+            f_hd = ImageFont.truetype(fonts["paths"]["medium"], max(10, round(19 * sc)))
+            f_star = ImageFont.truetype(fonts["paths"]["medium"], max(8, round(15 * sc)))
+            tracking = 1.2 * rs
             if not ex.get("color") and theme_name in ("white", "black_dark", "outline_dark"):
                 hd_col = (214, 222, 234, 215)
-            hd_gap, extra_h = 13, 0
+            hd_gap, extra_h = _px(13, rs), 0
         elif header_style == "rule":
-            f_hd = ImageFont.truetype(fonts["paths"]["bold"], round(21 * sc))
-            f_star = ImageFont.truetype(fonts["paths"]["bold"], round(16 * sc))
+            f_hd = ImageFont.truetype(fonts["paths"]["bold"], max(10, round(21 * sc)))
+            f_star = ImageFont.truetype(fonts["paths"]["bold"], max(8, round(16 * sc)))
             tracking = 0.0
-            hd_gap, extra_h = 11, 14
+            hd_gap, extra_h = _px(11, rs), _px(14, rs)
         elif header_style == "accent":
-            f_hd = ImageFont.truetype(fonts["paths"]["bold"], round(22 * sc))
-            f_star = ImageFont.truetype(fonts["paths"]["bold"], round(17 * sc))
+            f_hd = ImageFont.truetype(fonts["paths"]["bold"], max(10, round(22 * sc)))
+            f_star = ImageFont.truetype(fonts["paths"]["bold"], max(8, round(17 * sc)))
             tracking = 0.0
-            hd_gap, extra_h = 11, 15
+            hd_gap, extra_h = _px(11, rs), _px(15, rs)
         else:  # space
-            f_hd = ImageFont.truetype(fonts["paths"]["bold"], round(20 * sc))
-            f_star = ImageFont.truetype(fonts["paths"]["bold"], round(16 * sc))
-            tracking = 0.5
-            hd_gap, extra_h = 22, 0
+            f_hd = ImageFont.truetype(fonts["paths"]["bold"], max(10, round(20 * sc)))
+            f_star = ImageFont.truetype(fonts["paths"]["bold"], max(8, round(16 * sc)))
+            tracking = 0.5 * rs
+            hd_gap, extra_h = _px(22, rs), 0
 
         hw, hh = _measure_quote_header(dummy, hd, f_hd, f_star, tracking) if hd else (0.0, 0.0)
         ln_ms = [_text_size(dummy, ln, fonts["card_tx"]) for ln in lines]
-        max_w = max(([hw] if hd else []) + [m[0] for m in ln_ms], default=160)
+        max_w = max(([hw] if hd else []) + [m[0] for m in ln_ms], default=_px(160, rs))
         cw = int(round(max_w + pad_x * 2))
-        if px + cw > W - 48:
-            px = max(36, W - 48 - cw)
+        margin_r, margin_l = _px(48, rs), _px(36, rs)
+        if px + cw > W - margin_r:
+            px = max(margin_l, W - margin_r - cw)
 
         content_h = 0.0
         if hd:
@@ -600,10 +611,10 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         x1, y1 = px + cw, py + ch
         draw = ImageDraw.Draw(img)
         if frame_mode == "outline":
-            draw.rectangle([x0, y0, x1, y1], fill=bg_col, outline=corner_col, width=1)
+            draw.rectangle([x0, y0, x1, y1], fill=bg_col, outline=corner_col, width=_px(1, rs))
         elif frame_mode == "corners":
             draw.rectangle([x0, y0, x1, y1], fill=bg_col)
-            arm, lw = 16, 2
+            arm, lw = _px(16, rs), _px(2, rs)
             draw.rectangle([x0, y0, x0 + arm, y0 + lw], fill=corner_col)
             draw.rectangle([x0, y0, x0 + lw, y0 + arm], fill=corner_col)
             draw.rectangle([x1 - arm, y1 - lw, x1, y1], fill=corner_col)
@@ -612,19 +623,19 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
 
         yy = y0 + pad_y
         if hd:
-            img = _draw_quote_header(img, x0 + pad_x, yy, hd, f_hd, f_star, hd_col, tracking=tracking, use_shadow=use_shadow)
+            img = _draw_quote_header(img, x0 + pad_x, yy, hd, f_hd, f_star, hd_col, tracking=tracking, use_shadow=use_shadow, rs=rs)
             yy += hh + (hd_gap if ln_ms else 0)
             if ln_ms and header_style == "rule":
                 rule_col = (18, 20, 24, 65) if not use_shadow else (255, 255, 255, 72)
-                ImageDraw.Draw(img).line([(x0 + pad_x, yy), (x1 - pad_x, yy)], fill=rule_col, width=1)
+                ImageDraw.Draw(img).line([(x0 + pad_x, yy), (x1 - pad_x, yy)], fill=rule_col, width=_px(1, rs))
                 yy += extra_h
             elif ln_ms and header_style == "accent":
                 acc_col = (18, 20, 24, 180) if not use_shadow else (hd_col[0], hd_col[1], hd_col[2], 195)
-                ImageDraw.Draw(img).rectangle([x0 + pad_x, yy, x0 + pad_x + 34, yy + 2], fill=acc_col)
+                ImageDraw.Draw(img).rectangle([x0 + pad_x, yy, x0 + pad_x + _px(34, rs), yy + _px(2, rs)], fill=acc_col)
                 yy += extra_h
         for ln, m in zip(lines, ln_ms):
             if use_shadow:
-                img = _draw_shadow_text(img, x0 + pad_x - m[2][0], yy - m[2][1], ln, fonts["card_tx"], body_col, stroke_w=1)
+                img = _draw_shadow_text(img, x0 + pad_x - m[2][0], yy - m[2][1], ln, fonts["card_tx"], body_col, stroke_w=1, rs=rs)
             else:
                 ImageDraw.Draw(img).text((x0 + pad_x - m[2][0], yy - m[2][1]), ln, font=fonts["card_tx"], fill=body_col)
             yy += m[1] + line_gap
@@ -650,8 +661,8 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
                 if nt is not None:
                     sb = nt
             scale_mul = min(max_sc, scale_step ** idx)
-            fnt_word = ImageFont.truetype(fonts["paths"]["bold"], round(54 * scale_mul))
-            fnt_cnt = ImageFont.truetype(fonts["paths"]["bold"], round(64 * scale_mul))
+            fnt_word = ImageFont.truetype(fonts["paths"]["bold"], max(16, round(54 * scale_mul * rs)))
+            fnt_cnt = ImageFont.truetype(fonts["paths"]["bold"], max(18, round(64 * scale_mul * rs)))
             p = ovr_dir / f"ex_{eid}_{idx}.png"
             raw_txt = st.get("text") or f"{base_word} x{idx + 1}"
             tag_raw = f"x{idx + 1}"
@@ -669,24 +680,24 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             if boxed:
                 dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
                 _, _, tw, vh, _, _ = _measure_segmented_line(dummy, disp_txt, fnt_word, fnt_cnt, hl_tag, (255, 255, 255, 255), col)
-                px = round(28 * scale_mul)
-                py = round(14 * scale_mul)
+                px = _px(28 * scale_mul, rs)
+                py = _px(14 * scale_mul, rs)
                 d2 = ImageDraw.Draw(img2)
-                d2.rounded_rectangle([W / 2 - tw / 2 - px, y_center - vh / 2 - py, W / 2 + tw / 2 + px, y_center + vh / 2 + py], radius=12, fill=(14, 16, 20, 205))
+                d2.rounded_rectangle([W / 2 - tw / 2 - px, y_center - vh / 2 - py, W / 2 + tw / 2 + px, y_center + vh / 2 + py], radius=_px(12, rs), fill=(14, 16, 20, 205))
                 _draw_segmented_line(d2, W / 2, y_center, disp_txt, fnt_word, fnt_cnt, hl_tag, (255, 255, 255, 255), col)
             else:
                 sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
                 sd = ImageDraw.Draw(sh)
                 _draw_segmented_line(
-                    sd, W / 2, y_center + 4, disp_txt, fnt_word, fnt_cnt, hl_tag,
-                    (0, 0, 0, 225), (0, 0, 0, 225), stroke_width=5, stroke_fill=(0, 0, 0, 200),
+                    sd, W / 2, y_center + _px(4, rs), disp_txt, fnt_word, fnt_cnt, hl_tag,
+                    (0, 0, 0, 225), (0, 0, 0, 225), stroke_width=_px(5, rs), stroke_fill=(0, 0, 0, 200),
                 )
-                sh = sh.filter(ImageFilter.GaussianBlur(9))
+                sh = sh.filter(ImageFilter.GaussianBlur(max(1.0, 9.0 * rs)))
                 img2 = Image.alpha_composite(img2, sh)
                 d2 = ImageDraw.Draw(img2)
                 _draw_segmented_line(
                     d2, W / 2, y_center, disp_txt, fnt_word, fnt_cnt, hl_tag,
-                    (255, 255, 255, 255), col, stroke_width=4, stroke_fill=(10, 12, 16, 230),
+                    (255, 255, 255, 255), col, stroke_width=_px(4, rs), stroke_fill=(10, 12, 16, 230),
                 )
             img2.save(p)
             out_items.append({"id": f"{eid}_{idx}", "kind": kind, "a": round(sa, 3), "b": round(sb, 3), "png": str(p), "fade": 0.0, "text": raw_txt})
@@ -713,8 +724,8 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             sd = ImageDraw.Draw(sh)
             tw, th, bb = _text_size(sd, txt, fonts["main_bold"])
             tx, ty = W / 2 - tw / 2 - bb[0], y_center - th / 2 - bb[1]
-            sd.text((tx + 2, ty + 4), txt, font=fonts["main_bold"], fill=(0, 0, 0, 200))
-            sh = sh.filter(ImageFilter.GaussianBlur(8))
+            sd.text((tx + _px(2, rs), ty + _px(4, rs)), txt, font=fonts["main_bold"], fill=(0, 0, 0, 200))
+            sh = sh.filter(ImageFilter.GaussianBlur(max(1.0, 8.0 * rs)))
             img = Image.alpha_composite(img, sh)
             ImageDraw.Draw(img).text((tx, ty), txt, font=fonts["main_bold"], fill=(255, 255, 255, 255))
             img.save(p)
@@ -744,8 +755,8 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             return []
         dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
         full_w, full_h, full_bb = _text_size(dummy, steps_txt[-1], fonts["main_bold"])
-        pad_x = 30
-        pad_y = 16
+        pad_x = _px(30, rs)
+        pad_y = _px(16, rs)
         start_x = W / 2 - full_w / 2
         y0 = y_center - full_h / 2 - pad_y
         y1 = y_center + full_h / 2 + pad_y
@@ -758,7 +769,7 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             d = ImageDraw.Draw(img)
             d.rounded_rectangle(
                 [start_x - pad_x, y0, start_x + cur_w + pad_x, y1],
-                radius=12,
+                radius=_px(12, rs),
                 fill=(14, 16, 20, 204),
             )
             d.text((start_x - cur_bb[0], y_center - full_h / 2 - full_bb[1]), stxt, font=fonts["main_bold"], fill=(255, 255, 255, 255))
@@ -784,18 +795,19 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         body_col = (242, 245, 250, 255) if is_dark else (30, 33, 40, 255)
         dim_bg = bool(ex.get("dim", False))
 
-        f_ehd = ImageFont.truetype(fonts["paths"]["bold"], round(30 * (W / 1920.0 if W < 1200 else 1.0)))
-        f_etx = ImageFont.truetype(fonts["paths"]["main"], round(32 * (W / 1920.0 if W < 1200 else 1.0)))
+        esc = (0.85 if H > W else 1.0) * rs
+        f_ehd = ImageFont.truetype(fonts["paths"]["bold"], max(14, round(30 * esc)))
+        f_etx = ImageFont.truetype(fonts["paths"]["main"], max(14, round(32 * esc)))
         dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
 
-        pad_x = int(ex.get("pad_x") or 72)
-        pad_y = int(ex.get("pad_y") or 34)
-        hd_gap = 16
-        line_gap = 12
-        card_gap = int(ex.get("card_gap") or 24)
-        min_w = int(ex.get("min_width") or min(int(W * 0.46), 760))
+        pad_x = int(ex.get("pad_x") or _px(72, rs))
+        pad_y = int(ex.get("pad_y") or _px(34, rs))
+        hd_gap = _px(16, rs)
+        line_gap = _px(12, rs)
+        card_gap = int(ex.get("card_gap") or _px(24, rs))
+        min_w = int(ex.get("min_width") or min(int(W * 0.46), _px(760, rs)))
         radius = int(ex.get("radius") or 0)
-        border_w = int(ex.get("border_width") or 1)
+        border_w = int(ex.get("border_width") or _px(1, rs))
 
         measured = []
         max_cw = min_w
@@ -804,7 +816,7 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             clines = [str(x) for x in (c.get("lines") or [])]
             hm = _text_size(dummy, chd, f_ehd) if chd else None
             lms = [_text_size(dummy, ln, f_etx) for ln in clines]
-            cw_need = max(([hm[0]] if hm else []) + [m[0] for m in lms], default=200) + pad_x * 2
+            cw_need = max(([hm[0]] if hm else []) + [m[0] for m in lms], default=_px(200, rs)) + pad_x * 2
             max_cw = max(max_cw, cw_need)
             content_h = 0
             if hm:
@@ -830,12 +842,13 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
                 "h": ch, "hcol": hcol, "raw": c,
             })
 
-        cw = min(W - 96, max_cw)
+        cw = min(W - _px(96, rs), max_cw)
         total_h = sum(m["h"] for m in measured) + card_gap * (len(measured) - 1)
         pos = ex.get("pos")
         if pos:
-            base_x = max(36, min(W - cw - 36, int(pos[0])))
-            base_y = max(36, min(H - total_h - 36, int(pos[1])))
+            em = _px(36, rs)
+            base_x = max(em, min(W - cw - em, int(pos[0])))
+            base_y = max(em, min(H - total_h - em, int(pos[1])))
         else:
             base_x = (W - cw) // 2
             base_y = int(H * 0.44 - total_h / 2)
@@ -904,14 +917,14 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             return []
 
         is_vert = H > W
-        sc = 0.85 if is_vert else 1.0
+        sc = (0.85 if is_vert else 1.0) * rs
         d = ImageDraw.Draw(img)
 
         def _draw_tracked(im, x0, y0, s, fnt, fill, trk):
             dd = ImageDraw.Draw(im)
             cx = x0
             for ch in s:
-                im = _draw_shadow_text(im, cx, y0, ch, fnt, fill, stroke_w=1)
+                im = _draw_shadow_text(im, cx, y0, ch, fnt, fill, stroke_w=1, rs=rs)
                 cx += dd.textlength(ch, font=fnt) + trk
             return im
 
@@ -921,23 +934,24 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         if mode == "bridge":
             dim_a = int(ex.get("dim_alpha", 148))
             d.rectangle([0, 0, W, H], fill=(10, 12, 16, dim_a))
-            f_num = ImageFont.truetype(fonts["paths"]["medium"], round(24 * sc))
-            f_tit = ImageFont.truetype(fonts["paths"]["bold"], round(58 * sc))
+            f_num = ImageFont.truetype(fonts["paths"]["medium"], max(12, round(24 * sc)))
+            f_tit = ImageFont.truetype(fonts["paths"]["bold"], max(20, round(58 * sc)))
             cy_mid = int(H * float(ex.get("y_ratio", 0.50)))
             tw, th, tbb = _text_size(d, title, f_tit)
             sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
             ImageDraw.Draw(sh).text(
-                (W / 2 - tw / 2 - tbb[0], cy_mid - th / 2 - tbb[1] + 5),
+                (W / 2 - tw / 2 - tbb[0], cy_mid - th / 2 - tbb[1] + _px(5, rs)),
                 title, font=f_tit, fill=(0, 0, 0, 215),
             )
-            sh = sh.filter(ImageFilter.GaussianBlur(14))
+            sh = sh.filter(ImageFilter.GaussianBlur(max(1.0, 14.0 * rs)))
             img = Image.alpha_composite(img, sh)
             if num:
-                nw = _tracked_w(num, f_num, 5.0)
+                trk_n = 5.0 * rs
+                nw = _tracked_w(num, f_num, trk_n)
                 _, nh, nbb = _text_size(d, num, f_num)
                 img = _draw_tracked(
-                    img, W / 2 - nw / 2, cy_mid - th / 2 - nh - 22 - nbb[1],
-                    num, f_num, (225, 232, 245, 205), 5.0,
+                    img, W / 2 - nw / 2, cy_mid - th / 2 - nh - _px(22, rs) - nbb[1],
+                    num, f_num, (225, 232, 245, 205), trk_n,
                 )
             ImageDraw.Draw(img).text(
                 (W / 2 - tw / 2 - tbb[0], cy_mid - th / 2 - tbb[1]),
@@ -945,31 +959,31 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             )
         elif mode == "brief":
             px, py = ex.get("pos") or [int(W * 0.04), int(H * 0.056)]
-            f_tag = ImageFont.truetype(fonts["paths"]["medium"], round(20 * sc))
-            f_tit = ImageFont.truetype(fonts["paths"]["bold"], round(36 * sc))
+            f_tag = ImageFont.truetype(fonts["paths"]["medium"], max(10, round(20 * sc)))
+            f_tit = ImageFont.truetype(fonts["paths"]["bold"], max(16, round(36 * sc)))
             yy = py
             if num:
                 _, nh, nbb = _text_size(d, num, f_tag)
-                img = _draw_tracked(img, px, yy - nbb[1], num, f_tag, (230, 236, 245, 200), 2.5)
-                yy += nh + 10
+                img = _draw_tracked(img, px, yy - nbb[1], num, f_tag, (230, 236, 245, 200), 2.5 * rs)
+                yy += nh + _px(10, rs)
             if title:
                 _, _, tbb = _text_size(d, title, f_tit)
-                img = _draw_shadow_text(img, px - tbb[0], yy - tbb[1], title, f_tit, (255, 255, 255, 255), stroke_w=2)
+                img = _draw_shadow_text(img, px - tbb[0], yy - tbb[1], title, f_tit, (255, 255, 255, 255), stroke_w=2, rs=rs)
         else:  # persistent (top-left subtle)
             px, py = ex.get("pos") or [int(W * 0.04), int(H * 0.059)]
-            f_num = ImageFont.truetype(fonts["paths"]["bold"], round(25 * sc))
-            f_tit = ImageFont.truetype(fonts["paths"]["medium"], round(28 * sc))
+            f_num = ImageFont.truetype(fonts["paths"]["bold"], max(12, round(25 * sc)))
+            f_tit = ImageFont.truetype(fonts["paths"]["medium"], max(12, round(28 * sc)))
             cur_x = float(px)
             _, th, tbb = _text_size(d, title or num, f_tit)
             if num:
                 nw, _, nbb = _text_size(d, num, f_num)
-                img = _draw_shadow_text(img, cur_x - nbb[0], py - nbb[1] + 2, num, f_num, (220, 228, 240, 185), stroke_w=1)
-                cur_x += nw + 16
+                img = _draw_shadow_text(img, cur_x - nbb[0], py - nbb[1] + _px(2, rs), num, f_num, (220, 228, 240, 185), stroke_w=1, rs=rs)
+                cur_x += nw + _px(16, rs)
                 if title:
-                    ImageDraw.Draw(img).line([(cur_x, py + 3), (cur_x, py + th - 1)], fill=(255, 255, 255, 100), width=1)
-                    cur_x += 16
+                    ImageDraw.Draw(img).line([(cur_x, py + _px(3, rs)), (cur_x, py + th - _px(1, rs))], fill=(255, 255, 255, 100), width=_px(1, rs))
+                    cur_x += _px(16, rs)
             if title:
-                img = _draw_shadow_text(img, cur_x - tbb[0], py - tbb[1], title, f_tit, (245, 248, 255, 220), stroke_w=1)
+                img = _draw_shadow_text(img, cur_x - tbb[0], py - tbb[1], title, f_tit, (245, 248, 255, 220), stroke_w=1, rs=rs)
 
         img.save(p)
         return [{"id": eid, "kind": kind, "a": round(a, 3), "b": round(b, 3), "png": str(p), "fade": 0.18, "text": f"{num} {title}".strip()}]
@@ -981,6 +995,7 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
     """Render captions and overlays as RGBA PNGs and run pre-render validation checks."""
     W, H = timeline["width"], timeline["height"]
     is_vertical = H > W
+    res_scale = min(W, H) / 1080.0
     ccfg = spec.get("captions") or {}
     y_center = int(ccfg.get("y_center") or (int(H * 0.76) if is_vertical else int(H * 0.88)))
     max_w_px = float(ccfg.get("max_width_px") or (W * 0.84 if is_vertical else W * 0.84))
@@ -990,7 +1005,7 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
     ban_chars = [str(ch) for ch in (ccfg.get("ban_chars") or []) if ch]
     box_style = str(ccfg.get("box_style") or "auto")
     red_rgba = hex_to_rgba(ccfg.get("red_color") or DEFAULT_RED_HEX, 255)
-    font_scale = float(ccfg.get("font_scale") or (0.88 if is_vertical else 1.0))
+    font_scale = float(ccfg.get("font_scale") or (0.88 if is_vertical else 1.0)) * res_scale
     fonts = load_fonts(spec.get("fonts") or {}, scale=font_scale)
 
     ovr_dir = work_dir / "overlays"

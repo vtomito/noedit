@@ -12,13 +12,27 @@ from .timeline import src_to_out
 SR = 48000
 
 
+def _zeros_f32(n: int) -> array.array:
+    buf = array.array("f")
+    if n > 0:
+        buf.frombytes(bytes(4 * n))
+    return buf
+
+
 def read_wav_stereo_f32(path: str):
+    L = array.array("f")
+    R = array.array("f")
+    inv = 1.0 / 32768.0
+    chunk_frames = SR * 2
     with wave.open(str(path), "rb") as wf:
-        raw = wf.readframes(wf.getnframes())
-    a = array.array("h", raw)
-    n = len(a) // 2
-    L = [a[2 * i] / 32768.0 for i in range(n)]
-    R = [a[2 * i + 1] / 32768.0 for i in range(n)]
+        while True:
+            raw = wf.readframes(chunk_frames)
+            if not raw:
+                break
+            a = array.array("h")
+            a.frombytes(raw)
+            L.extend(x * inv for x in a[0::2])
+            R.extend(x * inv for x in a[1::2])
     return L, R
 
 
@@ -49,19 +63,31 @@ def decode_audio_f32(path: str, work_dir: Path, dur_limit: float | None = None, 
     return L, R
 
 
-def write_wav_stereo_f32(path: str, L: list[float], R: list[float]):
+def write_wav_stereo_f32(path: str, L, R):
     n = len(L)
-    out = array.array("h", [0] * (2 * n))
-    for i in range(n):
-        vl = max(-1.0, min(1.0, L[i]))
-        vr = max(-1.0, min(1.0, R[i]))
-        out[2 * i] = int(round(vl * 32767.0))
-        out[2 * i + 1] = int(round(vr * 32767.0))
+    chunk = SR
     with wave.open(str(path), "wb") as wf:
         wf.setnchannels(2)
         wf.setsampwidth(2)
         wf.setframerate(SR)
-        wf.writeframes(out.tobytes())
+        for off in range(0, n, chunk):
+            end = min(n, off + chunk)
+            m = end - off
+            out = array.array("h", [0] * (2 * m))
+            for i in range(m):
+                vl = L[off + i]
+                vr = R[off + i]
+                if vl > 1.0:
+                    vl = 1.0
+                elif vl < -1.0:
+                    vl = -1.0
+                if vr > 1.0:
+                    vr = 1.0
+                elif vr < -1.0:
+                    vr = -1.0
+                out[2 * i] = int(round(vl * 32767.0))
+                out[2 * i + 1] = int(round(vr * 32767.0))
+            wf.writeframes(out.tobytes())
 
 
 def measure_audio(path: str) -> dict:
@@ -84,11 +110,11 @@ def measure_audio(path: str) -> dict:
     }
 
 
-def _loop_with_xfade(L: list[float], R: list[float], need_samp: int, xfade_sec: float = 2.0):
+def _loop_with_xfade(L, R, need_samp: int, xfade_sec: float = 2.0):
     if not L or len(L) >= need_samp:
         return L, R
     xf = min(int(xfade_sec * SR), len(L) // 4)
-    oL, oR = list(L), list(R)
+    oL, oR = array.array("f", L), array.array("f", R)
     while len(oL) < need_samp:
         start_at = max(0, len(oL) - xf)
         for k in range(xf):
@@ -185,8 +211,8 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
     if has_1x:
         src_L, src_R = decode_audio_f32(src_path, work_dir)
 
-    vL = [0.0] * total_samp
-    vR = [0.0] * total_samp
+    vL = _zeros_f32(total_samp)
+    vR = _zeros_f32(total_samp)
 
     for seg in segs:
         oa = int(round(seg["out_fa"] * SR / fps))
@@ -211,6 +237,9 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
             vL[oa + i] += seg_L[i] * g
             vR[oa + i] += seg_R[i] * g
 
+    # Free full-source decoded audio immediately after assembling voice timeline
+    src_L = src_R = None
+
     # Multi-speaker loudness leveling
     speaker_adj = []
     voice_tmp = work_dir / "_voice_tmp.wav"
@@ -220,7 +249,11 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
 
     # Pre-mix voice peak normalization
     target_voice_peak_db = float(acfg.get("voice_peak_db", -6.0))
-    raw_peak = max(max((abs(x) for x in vL), default=0.0), max((abs(x) for x in vR), default=0.0), 1e-9)
+    raw_peak = max(
+        abs(min(vL, default=0.0)), abs(max(vL, default=0.0)),
+        abs(min(vR, default=0.0)), abs(max(vR, default=0.0)),
+        1e-9,
+    )
     v_gain = (10.0 ** (target_voice_peak_db / 20.0)) / raw_peak
     v_gain_db = 20.0 * math.log10(v_gain)
     for i in range(total_samp):
@@ -231,39 +264,38 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
     vm = measure_audio(str(voice_tmp))
     voice_lufs = vm["lufs"] if vm["lufs"] is not None else -26.0
 
-    # Speech activity detection for BGM ducking
-    step = SR // 10
-    n_steps = (total_samp + step - 1) // step
-    spoken = [False] * n_steps
-    for k in range(n_steps):
-        i0 = k * step
-        i1 = min(total_samp, i0 + step)
-        acc = 0.0
-        for j in range(i0, i1, 4):
-            acc += vL[j] * vL[j] + vR[j] * vR[j]
-        rms = math.sqrt(acc / max(1, (i1 - i0) / 2) + 1e-12)
-        if 20.0 * math.log10(rms) > -42.0:
-            spoken[k] = True
-    min_pause_steps = max(1, int(round(float(acfg.get("bgm_duck_min_pause_sec", 1.0)) * 10)))
-    k = 0
-    while k < n_steps:
-        if not spoken[k]:
-            j = k
-            while j < n_steps and not spoken[j]:
-                j += 1
-            if (j - k) < min_pause_steps:
-                for m in range(k, j):
-                    spoken[m] = True
-            k = j
-        else:
-            k += 1
-
-    # BGM bed
-    bL = [0.0] * total_samp
-    bR = [0.0] * total_samp
     bgm_list = acfg.get("bgm") or []
+    sfx_list = acfg.get("sfx") or []
     bgm_report = []
+
     if bgm_list:
+        # Speech activity detection for BGM ducking
+        step = SR // 10
+        n_steps = (total_samp + step - 1) // step
+        spoken = [False] * n_steps
+        for k in range(n_steps):
+            i0 = k * step
+            i1 = min(total_samp, i0 + step)
+            acc = 0.0
+            for j in range(i0, i1, 4):
+                acc += vL[j] * vL[j] + vR[j] * vR[j]
+            rms = math.sqrt(acc / max(1, (i1 - i0) / 2) + 1e-12)
+            if 20.0 * math.log10(rms) > -42.0:
+                spoken[k] = True
+        min_pause_steps = max(1, int(round(float(acfg.get("bgm_duck_min_pause_sec", 1.0)) * 10)))
+        k = 0
+        while k < n_steps:
+            if not spoken[k]:
+                j = k
+                while j < n_steps and not spoken[j]:
+                    j += 1
+                if (j - k) < min_pause_steps:
+                    for m in range(k, j):
+                        spoken[m] = True
+                k = j
+            else:
+                k += 1
+
         lift_db = float(acfg.get("bgm_duck_lift_db", 6.0))
         lift_lin = 10.0 ** (lift_db / 20.0)
         target_env = [1.0 if spoken[idx] else lift_lin for idx in range(n_steps)]
@@ -306,8 +338,9 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
             bm = measure_audio(bpath)
             cur_lufs = bm["lufs"] if bm["lufs"] is not None else -15.0
             g = 10.0 ** ((voice_lufs + rel_lufs - cur_lufs) / 20.0)
-            tL = [x * g for x in tL]
-            tR = [x * g for x in tR]
+            for ti in range(len(tL)):
+                tL[ti] *= g
+                tR[ti] *= g
             moods = []
             for md in b.get("mood_adjust") or []:
                 msc = str(md["scene"])
@@ -322,6 +355,7 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
                 "mood_adjust": b.get("mood_adjust") or [],
             })
 
+        # Mix BGM directly into vL/vR in-place to avoid allocating a second full-length buffer
         for i in range(total_samp):
             t = i / SR
             fk = t * 10.0
@@ -355,12 +389,11 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
                     sl += tr["L"][j] * w
                     sr_v += tr["R"][j] * w
 
-            bL[i] = sl * duck * env_global
-            bR[i] = sr_v * duck * env_global
+            vL[i] += sl * duck * env_global
+            vR[i] += sr_v * duck * env_global
+        tracks.clear()
 
-    # SFX placement calibrated against local voice loudness (ebur128 momentary)
-    sL = [0.0] * total_samp
-    sR = [0.0] * total_samp
+    # SFX placement calibrated against local voice loudness (ebur128 momentary), mixed in-place
     sfx_report = []
 
     def local_voice_lufs(t_c):
@@ -369,7 +402,7 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
             return voice_lufs
         return 10.0 * math.log10(sum(10.0 ** (v / 10.0) for v in vals) / len(vals))
 
-    for sp in acfg.get("sfx") or []:
+    for sp in sfx_list:
         spath = sp["path"]
         if not Path(spath).is_file():
             raise FileNotFoundError(f"SFX file not found: {spath}")
@@ -394,8 +427,8 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
         idx0 = int(round(out_t * SR))
         for k in range(len(xL)):
             if 0 <= idx0 + k < total_samp:
-                sL[idx0 + k] += xL[k] * g
-                sR[idx0 + k] += xR[k] * g
+                vL[idx0 + k] += xL[k] * g
+                vR[idx0 + k] += xR[k] * g
         sfx_report.append({
             "name": sp.get("name") or Path(spath).stem,
             "file": Path(spath).name,
@@ -408,17 +441,22 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
 
     # Final mix and loudness limiting
     pre_wav = work_dir / "_premix.wav"
-    preL = [vL[i] + bL[i] + sL[i] for i in range(total_samp)]
-    preR = [vR[i] + bR[i] + sR[i] for i in range(total_samp)]
-    write_wav_stereo_f32(str(pre_wav), preL, preR)
-    pm = measure_audio(str(pre_wav))
+    if bgm_list or sfx_list:
+        write_wav_stereo_f32(str(pre_wav), vL, vR)
+        vL = vR = None
+        pm = measure_audio(str(pre_wav))
+        mix_src = pre_wav
+    else:
+        vL = vR = None
+        pm = vm
+        mix_src = voice_tmp
     target_master = float(acfg.get("master_lufs", -14.0))
     lim = float(acfg.get("master_peak_limit", 0.89))
     master_gain_db = target_master - (pm["lufs"] if pm["lufs"] is not None else -26.0)
 
     master_wav = work_dir / "master_audio.wav"
     subprocess.check_call([
-        "ffmpeg", "-loglevel", "error", "-y", "-i", str(pre_wav),
+        "ffmpeg", "-loglevel", "error", "-y", "-i", str(mix_src),
         "-af", f"volume={master_gain_db:.2f}dB,alimiter=limit={lim:.3f}:attack=5:release=50:level=false",
         "-ac", "2", "-ar", str(SR), "-c:a", "pcm_s16le", str(master_wav),
     ])

@@ -84,9 +84,14 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
     )
 
     VH = cam_meta.get("video_height") or H
-    VY = cam_meta.get("video_y", 0)
+    VY = max(0, min(H - VH, cam_meta.get("video_y", 0))) if VH < H else 0
     BG = cam_meta.get("canvas_bg", "#0E1014")
     pad_tail = f",pad={W}:{H}:0:{VY}:color={BG}" if VH < H else ""
+
+    # Cap oversampling working canvas at 4K long-edge (3840px) so 2K outputs stay fast and memory-safe
+    ov = min(2.0, max(1.25, 3840.0 / max(W, VH)))
+    ow = int(round(W * ov / 2)) * 2
+    oh = int(round(VH * ov / 2)) * 2
 
     if seg["idx"] in zmap:
         z = zmap[seg["idx"]]
@@ -96,10 +101,10 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
         u = f"min(1,max(0,(in/{FPS}-{t0:.3f})/{span:.3f}))"
         ease = f"(({u})*({u})*(3-2*({u})))"
         z_expr = f"({z0:.4f}+({z1 - z0:.4f})*{ease})"
-        ex2, ey2 = ex * 2.0, ey * 2.0
+        ex2, ey2 = ex * (ow / W), ey * (oh / VH)
         if hh > 0.01:
-            hh_x = f"({hh * 2:.1f}*sin(0.85*(in/{FPS}+{t_off:.2f}))+{hh * 0.9:.1f}*sin(1.65*(in/{FPS}+{t_off:.2f})+1.1))"
-            hh_y = f"({hh * 1.6:.1f}*sin(0.70*(in/{FPS}+{t_off:.2f})+0.6)+{hh * 0.7:.1f}*sin(1.45*(in/{FPS}+{t_off:.2f})+2.3))"
+            hh_x = f"({hh * ov:.1f}*sin(0.85*(in/{FPS}+{t_off:.2f}))+{hh * 0.45 * ov:.1f}*sin(1.65*(in/{FPS}+{t_off:.2f})+1.1))"
+            hh_y = f"({hh * 0.8 * ov:.1f}*sin(0.70*(in/{FPS}+{t_off:.2f})+0.6)+{hh * 0.35 * ov:.1f}*sin(1.45*(in/{FPS}+{t_off:.2f})+2.3))"
         else:
             hh_x = hh_y = "0"
         x_expr = f"max(0,min(iw-iw/zoom,{ex2:.1f}-{ex2:.1f}/zoom+{hh_x}))"
@@ -107,7 +112,7 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
         cx_ratio = max(0.0, min(1.0, float(z.get("crop_x", 0.5))))
         return (
             f"{pre_chain},"
-            f"scale={W*2}:{VH*2}:force_original_aspect_ratio=increase:flags=bicubic,crop={W*2}:{VH*2}:x='(iw-ow)*{cx_ratio:.4f}',"
+            f"scale={ow}:{oh}:force_original_aspect_ratio=increase:flags=bicubic,crop={ow}:{oh}:x='(iw-ow)*{cx_ratio:.4f}',"
             f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d=1:s={W}x{VH}:fps={FPS}{pad_tail},"
             f"setpts=PTS-STARTPTS[{label_out}]"
         )
@@ -118,13 +123,13 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
     if hh <= 0.01 and abs(bs - 1.0) <= 1e-3:
         return f"{pre_chain},scale={W}:{VH}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{VH}:x='(iw-ow)*{cx_ratio:.4f}'{pad_tail},setpts=PTS-STARTPTS[{label_out}]"
 
-    sw = int(round(W * bs * 2 / 2)) * 2
-    sh = int(round(VH * bs * 2 / 2)) * 2
-    cx0 = (sw - W * 2) * (ex / W)
-    cy0 = (sh - VH * 2) * (ey / VH)
+    sw = int(round(ow * bs / 2)) * 2
+    sh = int(round(oh * bs / 2)) * 2
+    cx0 = (sw - ow) * (ex / W)
+    cy0 = (sh - oh) * (ey / VH)
     if hh > 0.01:
-        hh_x = f"({hh * 2:.1f}*sin(0.85*(t+{t_off:.2f}))+{hh * 0.9:.1f}*sin(1.65*(t+{t_off:.2f})+1.1))"
-        hh_y = f"({hh * 1.6:.1f}*sin(0.70*(t+{t_off:.2f})+0.6)+{hh * 0.7:.1f}*sin(1.45*(t+{t_off:.2f})+2.3))"
+        hh_x = f"({hh * ov:.1f}*sin(0.85*(t+{t_off:.2f}))+{hh * 0.45 * ov:.1f}*sin(1.65*(t+{t_off:.2f})+1.1))"
+        hh_y = f"({hh * 0.8 * ov:.1f}*sin(0.70*(t+{t_off:.2f})+0.6)+{hh * 0.35 * ov:.1f}*sin(1.45*(t+{t_off:.2f})+2.3))"
     else:
         hh_x = hh_y = "0"
     x_expr = f"max(0,min(iw-ow,{cx0:.1f}+{hh_x}))"
@@ -132,7 +137,7 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
     return (
         f"{pre_chain},"
         f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=bicubic,crop={sw}:{sh}:x='(iw-ow)*{cx_ratio:.4f}',"
-        f"crop={W*2}:{VH*2}:x='{x_expr}':y='{y_expr}',"
+        f"crop={ow}:{oh}:x='{x_expr}':y='{y_expr}',"
         f"scale={W}:{VH}:flags=lanczos{pad_tail},setpts=PTS-STARTPTS[{label_out}]"
     )
 
