@@ -492,6 +492,36 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         img.save(p)
         return [{"id": eid, "kind": kind, "a": round(a, 3), "b": round(b, 3), "png": str(p), "fade": 0.14, "text": txt}]
 
+    if kind == "headline":
+        p = ovr_dir / f"ex_{eid}.png"
+        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        lines = ex.get("lines") or ([ex["text"]] if ex.get("text") else [])
+        if not lines:
+            return []
+        f_path = ex.get("font") or fonts["paths"]["bold"]
+        f_size = int(ex.get("font_size") or 64)
+        max_lw = float(ex.get("max_width_px") or (W - 110))
+        base_col = hex_to_rgba(ex.get("text_color") or "#FFFFFF", 255)
+        hl_col = hex_to_rgba(ex.get("accent_color") or "#FF4F42", 255)
+        hl_word = ex.get("highlight")
+        dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+        while f_size > 34:
+            fnt = ImageFont.truetype(f_path, f_size)
+            if all(_text_size(dummy, ln, fnt)[0] <= max_lw for ln in lines):
+                break
+            f_size -= 2
+        fnt = ImageFont.truetype(f_path, f_size)
+        line_h = int(round(f_size * 1.28))
+        cy_top = int(ex.get("y_center") or 205)
+        total_h = line_h * len(lines)
+        start_y = cy_top - total_h / 2.0 + line_h / 2.0
+        draw = ImageDraw.Draw(img)
+        for i, ln in enumerate(lines):
+            yy = start_y + i * line_h
+            _draw_segmented_line(draw, W / 2.0, yy, ln, fnt, fnt, hl_word, base_col, hl_col, underline_hl=False)
+        img.save(p)
+        return [{"id": eid, "kind": kind, "a": round(a, 3), "b": round(b, 3), "png": str(p), "fade": 0.0, "text": " ".join(lines)}]
+
     if kind == "quote_card":
         p = ovr_dir / f"ex_{eid}.png"
         img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -960,7 +990,7 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
     ban_chars = [str(ch) for ch in (ccfg.get("ban_chars") or []) if ch]
     box_style = str(ccfg.get("box_style") or "auto")
     red_rgba = hex_to_rgba(ccfg.get("red_color") or DEFAULT_RED_HEX, 255)
-    font_scale = 0.88 if is_vertical else 1.0
+    font_scale = float(ccfg.get("font_scale") or (0.88 if is_vertical else 1.0))
     fonts = load_fonts(spec.get("fonts") or {}, scale=font_scale)
 
     ovr_dir = work_dir / "overlays"

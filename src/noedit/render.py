@@ -41,6 +41,7 @@ def _zoom_map(spec: dict, timeline: dict) -> tuple[dict, dict]:
     eye = cam.get("eye") or cam.get("anchor") or [W / 2.0, H * 0.40]
     max_scale = float(cam.get("max_scale", 1.5))
     zmap = {}
+    default_crop_x = float(cam.get("crop_x", 0.5))
     for z in cam.get("zooms") or []:
         z0 = min(max_scale, float(z.get("z0", base_scale)))
         z1 = min(max_scale, float(z.get("z1", base_scale)))
@@ -50,9 +51,19 @@ def _zoom_map(spec: dict, timeline: dict) -> tuple[dict, dict]:
             "t0": float(z.get("t0", 0.0)),
             "t1": float(z.get("t1", 1.0)),
             "eye": z.get("eye") or eye,
+            "crop_x": float(z.get("crop_x", default_crop_x)),
             "desc": z.get("desc") or "",
         }
-    meta = {"base_scale": min(max_scale, base_scale), "handheld_px": hh_px, "eye": eye, "max_scale": max_scale}
+    meta = {
+        "base_scale": min(max_scale, base_scale),
+        "handheld_px": hh_px,
+        "eye": eye,
+        "max_scale": max_scale,
+        "crop_x": default_crop_x,
+        "video_height": int(cam["video_height"]) if cam.get("video_height") else None,
+        "video_y": int(cam.get("video_y", 0)),
+        "canvas_bg": str(cam.get("canvas_bg") or "#0E1014"),
+    }
     return meta, zmap
 
 
@@ -72,6 +83,11 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
         f"fps={FPS},trim=start_frame=0:end_frame={n_out_fr},setpts=PTS-STARTPTS"
     )
 
+    VH = cam_meta.get("video_height") or H
+    VY = cam_meta.get("video_y", 0)
+    BG = cam_meta.get("canvas_bg", "#0E1014")
+    pad_tail = f",pad={W}:{H}:0:{VY}:color={BG}" if VH < H else ""
+
     if seg["idx"] in zmap:
         z = zmap[seg["idx"]]
         z0, z1, t0, t1 = z["z0"], z["z1"], z["t0"], z["t1"]
@@ -88,22 +104,24 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
             hh_x = hh_y = "0"
         x_expr = f"max(0,min(iw-iw/zoom,{ex2:.1f}-{ex2:.1f}/zoom+{hh_x}))"
         y_expr = f"max(0,min(ih-ih/zoom,{ey2:.1f}-{ey2:.1f}/zoom+{hh_y}))"
+        cx_ratio = max(0.0, min(1.0, float(z.get("crop_x", 0.5))))
         return (
             f"{pre_chain},"
-            f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase:flags=bicubic,crop={W*2}:{H*2},"
-            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d=1:s={W}x{H}:fps={FPS},"
+            f"scale={W*2}:{VH*2}:force_original_aspect_ratio=increase:flags=bicubic,crop={W*2}:{VH*2}:x='(iw-ow)*{cx_ratio:.4f}',"
+            f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d=1:s={W}x{VH}:fps={FPS}{pad_tail},"
             f"setpts=PTS-STARTPTS[{label_out}]"
         )
 
     bs = cam_meta["base_scale"]
     ex, ey = cam_meta["eye"]
+    cx_ratio = max(0.0, min(1.0, float(cam_meta.get("crop_x", 0.5))))
     if hh <= 0.01 and abs(bs - 1.0) <= 1e-3:
-        return f"{pre_chain},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setpts=PTS-STARTPTS[{label_out}]"
+        return f"{pre_chain},scale={W}:{VH}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{VH}:x='(iw-ow)*{cx_ratio:.4f}'{pad_tail},setpts=PTS-STARTPTS[{label_out}]"
 
     sw = int(round(W * bs * 2 / 2)) * 2
-    sh = int(round(H * bs * 2 / 2)) * 2
+    sh = int(round(VH * bs * 2 / 2)) * 2
     cx0 = (sw - W * 2) * (ex / W)
-    cy0 = (sh - H * 2) * (ey / H)
+    cy0 = (sh - VH * 2) * (ey / VH)
     if hh > 0.01:
         hh_x = f"({hh * 2:.1f}*sin(0.85*(t+{t_off:.2f}))+{hh * 0.9:.1f}*sin(1.65*(t+{t_off:.2f})+1.1))"
         hh_y = f"({hh * 1.6:.1f}*sin(0.70*(t+{t_off:.2f})+0.6)+{hh * 0.7:.1f}*sin(1.45*(t+{t_off:.2f})+2.3))"
@@ -113,9 +131,9 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
     y_expr = f"max(0,min(ih-oh,{cy0:.1f}+{hh_y}))"
     return (
         f"{pre_chain},"
-        f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=bicubic,crop={sw}:{sh},"
-        f"crop={W*2}:{H*2}:x='{x_expr}':y='{y_expr}',"
-        f"scale={W}:{H}:flags=lanczos,setpts=PTS-STARTPTS[{label_out}]"
+        f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=bicubic,crop={sw}:{sh}:x='(iw-ow)*{cx_ratio:.4f}',"
+        f"crop={W*2}:{VH*2}:x='{x_expr}':y='{y_expr}',"
+        f"scale={W}:{VH}:flags=lanczos{pad_tail},setpts=PTS-STARTPTS[{label_out}]"
     )
 
 
