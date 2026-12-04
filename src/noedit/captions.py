@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from .timeline import seg_for_src, src_to_out
+from .timeline import seg_for_src, segs_for_src, src_to_out
 
 HOME = Path.home()
 WIN_LOCAL_FONTS = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts" if os.environ.get("LOCALAPPDATA") else None
@@ -484,14 +484,33 @@ def _render_sub_png(
     return float(tw)
 
 
-def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ovr_dir: Path, timeline: dict) -> list[dict]:
+def _render_extra_items(
+    ex: dict,
+    fonts: dict,
+    W: int,
+    H: int,
+    y_center: int,
+    ovr_dir: Path,
+    timeline: dict,
+    target_seg: dict | None = None,
+    eid_override: str | None = None,
+    out_span_override: tuple[float, float] | None = None,
+) -> list[dict]:
     """Render secondary overlays (emotion, headline, quote_card, repeat_counter, stretch, typing, enumerate, editorial_card, chapter_title) into timed PNG items."""
     rs = min(W, H) / 1080.0
     kind = ex.get("kind") or "emotion"
-    eid = ex.get("id") or f"extra_{abs(hash(str(ex))) % 10000}"
+    eid = eid_override or ex.get("id") or f"extra_{abs(hash(str(ex))) % 10000}"
     col = hex_to_rgba(ex.get("color") or "#9ED2FF", 255)
-    a = float(ex["out_a"]) if ex.get("out_a") is not None else src_to_out(timeline, float(ex["src_a"]))
-    b = float(ex["out_b"]) if ex.get("out_b") is not None else src_to_out(timeline, float(ex["src_b"]))
+    if out_span_override is not None:
+        a, b = out_span_override
+    elif ex.get("out_a") is not None and ex.get("out_b") is not None:
+        a, b = float(ex["out_a"]), float(ex["out_b"])
+    elif target_seg is not None:
+        a = src_to_out(timeline, max(float(ex["src_a"]), target_seg["src_a"]), target_seg)
+        b = src_to_out(timeline, min(float(ex["src_b"]), target_seg["src_b"]), target_seg)
+    else:
+        a = float(ex["out_a"]) if ex.get("out_a") is not None else src_to_out(timeline, float(ex["src_a"]))
+        b = float(ex["out_b"]) if ex.get("out_b") is not None else src_to_out(timeline, float(ex["src_b"]))
     if a is None or b is None or b <= a:
         return []
 
@@ -671,13 +690,13 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         max_sc = float(ex.get("max_scale", 1.35))
         boxed = bool(ex.get("boxed", False))
         for idx, st in enumerate(steps):
-            sa = float(st["out_t"]) if st.get("out_t") is not None else src_to_out(timeline, float(st["src_t"]))
+            sa = float(st["out_t"]) if st.get("out_t") is not None else src_to_out(timeline, float(st["src_t"]), target_seg)
             if sa is None:
                 continue
             sb = b
             if idx + 1 < len(steps):
                 nxt = steps[idx + 1]
-                nt = float(nxt["out_t"]) if nxt.get("out_t") is not None else src_to_out(timeline, float(nxt["src_t"]))
+                nt = float(nxt["out_t"]) if nxt.get("out_t") is not None else src_to_out(timeline, float(nxt["src_t"]), target_seg)
                 if nt is not None:
                     sb = nt
             scale_mul = min(max_sc, scale_step ** idx)
@@ -765,7 +784,7 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
             steps_txt, times = [], []
             acc = []
             for st in raw_steps:
-                t_st = float(st["out_t"]) if st.get("out_t") is not None else src_to_out(timeline, float(st["src_t"]))
+                t_st = float(st["out_t"]) if st.get("out_t") is not None else src_to_out(timeline, float(st["src_t"]), target_seg)
                 if t_st is None:
                     continue
                 acc.append(st["text"])
@@ -878,7 +897,7 @@ def _render_extra_items(ex: dict, fonts: dict, W: int, H: int, y_center: int, ov
         if has_step_times:
             step_times = []
             for idx, c in enumerate(raw_cards):
-                t_c = float(c["out_t"]) if c.get("out_t") is not None else (src_to_out(timeline, float(c["src_t"])) if c.get("src_t") is not None else (a if idx == 0 else None))
+                t_c = float(c["out_t"]) if c.get("out_t") is not None else (src_to_out(timeline, float(c["src_t"]), target_seg) if c.get("src_t") is not None else (a if idx == 0 else None))
                 step_times.append(a if t_c is None else t_c)
             stage_counts = list(range(1, len(measured) + 1))
         else:
@@ -1023,6 +1042,7 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
     single_line = bool(ccfg.get("single_line", True))
     min_dwell_sec = float(ccfg.get("min_dwell_sec", 0.45))
     lead_sec = max(0.0, float(ccfg.get("lead_sec", 0.05)))
+    match_all_segs = bool(ccfg.get("match_all_segs", True))
     speaker_colors = {str(k): str(v) for k, v in (ccfg.get("speaker_colors") or {}).items() if v}
     ban_chars = [str(ch) for ch in (ccfg.get("ban_chars") or []) if ch]
     box_style = str(ccfg.get("box_style") or "auto")
@@ -1039,40 +1059,52 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
         if raw.get("out_a") is not None and raw.get("out_b") is not None:
             oa_raw, ob = float(raw["out_a"]), float(raw["out_b"])
             seg = next((s for s in segs if s["out_a"] - 0.05 <= (oa_raw + ob) / 2.0 <= s["out_b"] + 0.05), segs[0])
+            targets = [(seg, oa_raw, ob)]
         else:
             sa, sb = float(raw["src_a"]), float(raw["src_b"])
-            seg = seg_for_src(timeline, (sa + sb) / 2.0)
-            if seg is None:
-                continue
-            oa_raw = src_to_out(timeline, max(sa, seg["src_a"]), seg)
-            ob = src_to_out(timeline, min(sb + 0.16, seg["src_b"]), seg)
-        # Apply subtle 1-2 frame visual lead-in so captions feel responsive, clamped strictly inside cut boundaries
-        oa_unleaded = round(max(seg["out_a"] + 0.033, oa_raw), 3)
-        oa = round(max(seg["out_a"] + 0.033, oa_raw - lead_sec), 3)
-        ob = round(min(seg["out_b"] - 0.033, ob), 3)
-        if ob - oa < min_dwell_sec:
-            oa = round(seg["out_a"] + 0.033, 3)
-            oa_unleaded = oa
-            ob = round(seg["out_b"] - 0.033, 3)
-        if ob - oa < min_dwell_sec:
-            continue
+            if raw.get("seg") is not None:
+                s_idx = int(raw["seg"])
+                matched = [segs[s_idx]] if 0 <= s_idx < len(segs) else []
+            else:
+                matched = segs_for_src(timeline, (sa + sb) / 2.0)
+                item_all = bool(raw["match_all_segs"]) if raw.get("match_all_segs") is not None else match_all_segs
+                if not item_all:
+                    matched = matched[:1]
+            targets = []
+            for seg in matched:
+                oa_m = src_to_out(timeline, max(sa, seg["src_a"]), seg)
+                ob_m = src_to_out(timeline, min(sb + 0.16, seg["src_b"]), seg)
+                if oa_m is not None and ob_m is not None:
+                    targets.append((seg, oa_m, ob_m))
+
         spk = str(raw["speaker"]) if raw.get("speaker") is not None else None
         col = raw.get("color") or (speaker_colors.get(spk) if spk else None)
-        subs.append({
-            "seg": seg["idx"],
-            "scene": seg["scene"],
-            "a": oa,
-            "_orig_a": oa_unleaded,
-            "b": ob,
-            "text": str(raw["text"]),
-            "style": str(raw.get("style") or "normal"),
-            "highlight": raw.get("highlight"),
-            "highlight_color": raw.get("highlight_color"),
-            "label": raw.get("label"),
-            "box_style": raw.get("box_style"),
-            "speaker": spk,
-            "color": col,
-        })
+        for seg, oa_raw, ob in targets:
+            # Apply subtle 1-2 frame visual lead-in so captions feel responsive, clamped strictly inside cut boundaries
+            oa_unleaded = round(max(seg["out_a"] + 0.033, oa_raw), 3)
+            oa = round(max(seg["out_a"] + 0.033, oa_raw - lead_sec), 3)
+            ob = round(min(seg["out_b"] - 0.033, ob), 3)
+            if ob - oa < min_dwell_sec:
+                oa = round(seg["out_a"] + 0.033, 3)
+                oa_unleaded = oa
+                ob = round(seg["out_b"] - 0.033, 3)
+            if ob - oa < min_dwell_sec:
+                continue
+            subs.append({
+                "seg": seg["idx"],
+                "scene": seg["scene"],
+                "a": oa,
+                "_orig_a": oa_unleaded,
+                "b": ob,
+                "text": str(raw["text"]),
+                "style": str(raw.get("style") or "normal"),
+                "highlight": raw.get("highlight"),
+                "highlight_color": raw.get("highlight_color"),
+                "label": raw.get("label"),
+                "box_style": raw.get("box_style"),
+                "speaker": spk,
+                "color": col,
+            })
 
     # Sort chronologically and resolve tiny overlaps without letting lead_sec squeeze a previous caption below min_dwell_sec
     subs.sort(key=lambda x: x["a"])
@@ -1117,8 +1149,44 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
             errors.append(f"Caption width exceeded (caption {i}, {w_used:.0f}px > {max_w_px:.0f}px): {txt}")
 
     extras_rendered = []
-    for ex in ccfg.get("extras") or []:
-        items = _render_extra_items(ex, fonts, W, H, y_center, ovr_dir, timeline)
+    for ex_idx, ex in enumerate(ccfg.get("extras") or []):
+        base_eid = ex.get("id") or f"extra_{ex_idx:03d}"
+        if ex.get("out_a") is not None and ex.get("out_b") is not None:
+            items = _render_extra_items(ex, fonts, W, H, y_center, ovr_dir, timeline, eid_override=base_eid)
+        elif ex.get("seg") is not None:
+            s_idx = int(ex["seg"])
+            if 0 <= s_idx < len(segs):
+                items = _render_extra_items(ex, fonts, W, H, y_center, ovr_dir, timeline, target_seg=segs[s_idx], eid_override=base_eid)
+            else:
+                items = []
+        else:
+            sa, sb = float(ex["src_a"]), float(ex["src_b"])
+            ex_all = bool(ex["match_all_segs"]) if ex.get("match_all_segs") is not None else match_all_segs
+            matched = segs_for_src(timeline, (sa + sb) / 2.0)
+            segs_a = segs_for_src(timeline, sa)
+            segs_b = segs_for_src(timeline, sb)
+            if ex_all and len(matched) >= 2:
+                items = []
+                for seg in matched:
+                    items.extend(
+                        _render_extra_items(
+                            ex, fonts, W, H, y_center, ovr_dir, timeline,
+                            target_seg=seg,
+                            eid_override=f"{base_eid}_s{seg['idx']}",
+                        )
+                    )
+            elif len(segs_a) == 1 and len(segs_b) == 1 and segs_a[0]["idx"] < segs_b[0]["idx"]:
+                oa_c = src_to_out(timeline, sa, segs_a[0])
+                ob_c = src_to_out(timeline, sb, segs_b[0])
+                items = _render_extra_items(
+                    ex, fonts, W, H, y_center, ovr_dir, timeline,
+                    eid_override=base_eid,
+                    out_span_override=(oa_c, ob_c) if (oa_c is not None and ob_c is not None) else None,
+                )
+            elif matched:
+                items = _render_extra_items(ex, fonts, W, H, y_center, ovr_dir, timeline, target_seg=matched[0], eid_override=base_eid)
+            else:
+                items = _render_extra_items(ex, fonts, W, H, y_center, ovr_dir, timeline, eid_override=base_eid)
         for it in items:
             for ch in ban_chars:
                 if ch in it.get("text", ""):

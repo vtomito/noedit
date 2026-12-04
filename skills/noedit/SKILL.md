@@ -17,10 +17,10 @@ Prefer `uvx` pinned to a release tag when `uv` is available; otherwise install w
 
 ```bash
 # Run directly with uvx (no global install needed)
-uvx --from git+https://github.com/vtomito/noedit@v0.1.4 noedit schema
+uvx --from git+https://github.com/vtomito/noedit@v0.1.5 noedit schema
 
 # Or install via pip
-pip install git+https://github.com/vtomito/noedit@v0.1.4
+pip install git+https://github.com/vtomito/noedit@v0.1.5
 noedit schema
 ```
 

@@ -50,6 +50,15 @@ def write_report(spec: dict, timeline: dict, audio_rep: dict, cap_rep: dict, ren
             by_mode[m] = by_mode.get(m, 0) + 1
         summary = ", ".join(f"{k}: {v}" for k, v in sorted(by_mode.items()))
         lines.append(f"- Cut audio transitions ({len(seams)} cuts): {summary}")
+    mn = audio_rep.get("mouth_noise") or {}
+    if mn.get("enabled") or (mn.get("debreath_db") or 0.0) < -0.1:
+        m_cnt = mn.get("mouth_noise_events_suppressed", 0)
+        b_cnt = mn.get("debreath_suppressed", 0)
+        by_k = mn.get("by_kind") or {}
+        k_str = f" ({', '.join(f'{k}: {v}' for k, v in sorted(by_k.items()))})" if by_k else ""
+        lines.append(f"- Non-speech cleanup: {m_cnt} mouth noise suppressed, {b_cnt} harsh breaths softened{k_str}")
+        for sm in (mn.get("samples") or [])[:6]:
+            lines.append(f"  - `{sm['kind']}` {_tc(sm['out_a'])}-{_tc(sm['out_b'])} ({sm['duck_db']:+.1f} dB, {sm['detail']})")
     if audio_rep.get("speaker_adjustments"):
         lines.append("- Multi-speaker leveling:")
         for sa in audio_rep["speaker_adjustments"]:

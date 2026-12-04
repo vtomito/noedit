@@ -53,6 +53,42 @@ def load_transcript_words(path: str | None) -> list[dict]:
     return words
 
 
+def load_transcript_events(path: str | None) -> list[dict]:
+    """Load non-speech audio_event entries (e.g. swallowing, lip smacking, laughs) from transcript JSON."""
+    if not path:
+        return []
+    p = Path(path)
+    if not p.is_file():
+        return []
+    data = json.loads(p.read_text(encoding="utf-8"))
+    raw_items = list(data.get("words") or []) + list(data.get("audio_events") or [])
+    events = []
+    seen = set()
+    for w in raw_items:
+        if not isinstance(w, dict):
+            continue
+        is_explicit_ev = w.get("type") == "audio_event"
+        is_from_ev_list = (w in (data.get("audio_events") or [])) and ("type" not in w)
+        if not (is_explicit_ev or is_from_ev_list):
+            continue
+        if w.get("start") is None or w.get("end") is None:
+            continue
+        st, en = float(w["start"]), float(w["end"])
+        txt = str(w.get("text") or "")
+        key = (round(st, 3), round(en, 3), txt)
+        if key in seen:
+            continue
+        seen.add(key)
+        spk = w.get("speaker") or w.get("speaker_id") or "speaker_0"
+        events.append({
+            "text": txt,
+            "start": st,
+            "end": en,
+            "speaker": str(spk),
+        })
+    return events
+
+
 def build_timeline(spec: dict, vmeta: dict) -> dict:
     out_cfg = spec.get("output") or {}
     fps = int(round(float(out_cfg.get("fps") or 30)))
@@ -128,11 +164,14 @@ def build_timeline(spec: dict, vmeta: dict) -> dict:
     }
 
 
+def segs_for_src(timeline: dict, t_src: float) -> list[dict]:
+    """Return all output segments containing source timestamp t_src (handles repeated highlight/callback clips)."""
+    return [seg for seg in timeline["segs"] if seg["src_a"] - 0.025 <= t_src <= seg["src_b"] + 0.025]
+
+
 def seg_for_src(timeline: dict, t_src: float):
-    for seg in timeline["segs"]:
-        if seg["src_a"] - 0.025 <= t_src <= seg["src_b"] + 0.025:
-            return seg
-    return None
+    matches = segs_for_src(timeline, t_src)
+    return matches[0] if matches else None
 
 
 def src_to_out(timeline: dict, t_src: float, seg: dict | None = None) -> float | None:

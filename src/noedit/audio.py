@@ -7,7 +7,7 @@ import subprocess
 import wave
 from pathlib import Path
 
-from .timeline import src_to_out
+from .timeline import load_transcript_events, src_to_out
 
 SR = 48000
 
@@ -286,7 +286,470 @@ def _compute_cut_seams(segs: list[dict], acfg: dict, words: list[dict], fps: int
     return boundaries
 
 
-def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) -> dict:
+_MOUTH_EVENT_KEYWORDS = (
+    "swallow", "gulp", "lip smack", "smack", "click", "mouth", "lick", "saliva", "tongue", "wet",
+)
+_PRESERVE_EVENT_KEYWORDS = (
+    "laugh", "cough", "sigh", "chuckle", "giggle", "snicker", "applause", "cheer",
+    "cry", "sob", "gasp", "hum", "sing", "whistle", "yawn", "sneeze",
+)
+
+
+def _merge_spans(spans: list[tuple[float, float]], tol: float = 1e-4) -> list[tuple[float, float]]:
+    if not spans:
+        return []
+    ordered = sorted((min(a, b), max(a, b)) for a, b in spans if b > a)
+    if not ordered:
+        return []
+    out = [ordered[0]]
+    for a, b in ordered[1:]:
+        if a <= out[-1][1] + tol:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _map_src_span_all(timeline: dict, sa: float, sb: float) -> list[tuple[float, float]]:
+    """Map source interval [sa, sb] onto every overlapping output segment (handles repeated highlight/callback cuts)."""
+    if sb <= sa:
+        return []
+    mapped = []
+    for seg in timeline["segs"]:
+        ca = max(sa, seg["src_a"])
+        cb = min(sb, seg["src_b"])
+        if cb <= ca + 1e-4:
+            continue
+        oa = seg["out_a"] + (ca - seg["src_a"]) / seg["speed"]
+        ob = seg["out_a"] + (cb - seg["src_a"]) / seg["speed"]
+        if ob > oa + 1e-4:
+            mapped.append((oa, ob))
+    return mapped
+
+
+def _subtract_spans(base: list[tuple[float, float]], mask: list[tuple[float, float]], min_len: float = 0.025) -> list[tuple[float, float]]:
+    if not base:
+        return []
+    merged_mask = _merge_spans(mask)
+    if not merged_mask:
+        return [(a, b) for a, b in base if b - a >= min_len]
+    out = []
+    for a, b in base:
+        cur = a
+        for ma, mb in merged_mask:
+            if mb <= cur:
+                continue
+            if ma >= b:
+                break
+            if ma > cur and ma - cur >= min_len:
+                out.append((cur, ma))
+            cur = max(cur, mb)
+        if b > cur and b - cur >= min_len:
+            out.append((cur, b))
+    return out
+
+
+def _spans_overlap(a: float, b: float, spans: list[tuple[float, float]]) -> bool:
+    for sa, sb in spans:
+        if sb > a and sa < b:
+            return True
+    return False
+
+
+def _percentile(vals: list[float], pct: float, default: float) -> float:
+    if not vals:
+        return default
+    s = sorted(vals)
+    idx = min(len(s) - 1, max(0, int(round((len(s) - 1) * pct))))
+    return s[idx]
+
+
+def _frame_rms_peak_db(arr: array.array, f_idx: int, hop: int) -> tuple[float, float]:
+    i0 = f_idx * hop
+    i1 = min(len(arr), i0 + hop)
+    if i1 <= i0:
+        return -96.0, -96.0
+    acc = 0.0
+    pk = 0
+    for i in range(i0, i1):
+        v = arr[i]
+        av = -v if v < 0 else v
+        if av > pk:
+            pk = av
+        acc += v * v
+    inv = 1.0 / 32768.0
+    rms = math.sqrt(acc / (i1 - i0)) * inv
+    peak = pk * inv
+    rms_db = 20.0 * math.log10(max(rms, 1e-6))
+    peak_db = 20.0 * math.log10(max(peak, 1e-6))
+    return rms_db, peak_db
+
+
+def _is_periodic_voiced(raw: array.array, f0: int, f1: int, hop: int) -> bool:
+    """Estimate pitch periodicity via normalized autocorrelation (60-320 Hz @ 16kHz) to protect un-transcribed voiced fillers."""
+    mid = (f0 + f1) // 2
+    half_win = min(640, max(320, ((f1 - f0 + 1) * hop) // 2))
+    c0 = max(0, mid * hop - half_win)
+    c1 = min(len(raw), c0 + half_win * 2)
+    n = c1 - c0
+    if n < 400:
+        return False
+    # Check lags 50..266 (~60-320 Hz at 16 kHz), strided for speed
+    e0 = sum(raw[i] * raw[i] for i in range(c0, c1, 2))
+    if e0 < 1e4:
+        return False
+    best = 0.0
+    for lag in range(50, min(267, n // 2), 4):
+        m = n - lag
+        num = 0.0
+        ea = 0.0
+        eb = 0.0
+        for j in range(0, m, 2):
+            a = raw[c0 + j]
+            b = raw[c0 + j + lag]
+            num += a * b
+            ea += a * a
+            eb += b * b
+        denom = math.sqrt(ea * eb)
+        if denom > 1e-6:
+            r = num / denom
+            if r > best:
+                best = r
+                if best > 0.65:
+                    return True
+    return best > 0.62
+
+
+def _group_frames(idxs: list[int], max_gap: int = 1) -> list[tuple[int, int]]:
+    if not idxs:
+        return []
+    groups = []
+    start = prev = idxs[0]
+    for f in idxs[1:]:
+        if f - prev <= max_gap + 1:
+            prev = f
+        else:
+            groups.append((start, prev))
+            start = prev = f
+    groups.append((start, prev))
+    return groups
+
+
+def _apply_mouth_noise_and_debreath(
+    vL: array.array,
+    vR: array.array,
+    voice_wav_path: Path,
+    timeline: dict,
+    words: list[dict],
+    audio_events: list[dict],
+    acfg: dict,
+    work_dir: Path,
+) -> dict:
+    """Micro-duck lip clicks, swallows, and optionally harsh inhales strictly inside non-speech gaps."""
+    enabled = bool(acfg.get("mouth_noise_cleanup", False))
+    duck_db = max(-32.0, min(-12.0, float(acfg.get("mouth_noise_duck_db", -24.0))))
+    debreath_db = max(-18.0, min(0.0, float(acfg.get("debreath_db", 0.0))))
+    if not enabled and debreath_db >= -0.1:
+        return {
+            "enabled": False,
+            "debreath_db": debreath_db,
+            "mouth_noise_events_suppressed": 0,
+            "debreath_suppressed": 0,
+            "by_kind": {},
+            "samples": [],
+        }
+
+    total_sec = timeline["total_sec"]
+    total_samp = len(vL)
+
+    # 1. Build absolute protection masks: words (+/-25ms), explicit protect_spans, and emotional audio_events
+    protect_out: list[tuple[float, float]] = []
+    for sp in acfg.get("protect_spans") or []:
+        if isinstance(sp, (list, tuple)) and len(sp) == 2:
+            protect_out.extend(_map_src_span_all(timeline, float(sp[0]), float(sp[1])))
+    protect_out = _merge_spans(protect_out)
+
+    word_out: list[tuple[float, float]] = []
+    for w in words:
+        word_out.extend(_map_src_span_all(timeline, max(0.0, w["start"] - 0.025), w["end"] + 0.025))
+    word_out = _merge_spans(word_out)
+
+    keep_ev_out: list[tuple[float, float]] = []
+    confirmed_mouth_spans: list[tuple[float, float, str]] = []
+    for ev in audio_events or []:
+        low = str(ev.get("text") or "").lower()
+        is_preserve = any(k in low for k in _PRESERVE_EVENT_KEYWORDS)
+        is_mouth = (not is_preserve) and any(k in low for k in _MOUTH_EVENT_KEYWORDS)
+        mapped = _map_src_span_all(timeline, float(ev["start"]), float(ev["end"]))
+        if is_preserve:
+            keep_ev_out.extend(mapped)
+        elif is_mouth and enabled:
+            for oa, ob in mapped:
+                if _spans_overlap(oa, ob, protect_out):
+                    continue
+                # Trim strictly outside word masks
+                for ca, cb in _subtract_spans([(oa, ob)], word_out, min_len=0.015):
+                    confirmed_mouth_spans.append((ca, cb, ev.get("text") or "audio_event"))
+
+    keep_ev_out = _merge_spans(keep_ev_out)
+    blocked_out = _merge_spans(word_out + protect_out + keep_ev_out)
+    gaps_out = _subtract_spans([(0.0, total_sec)], blocked_out, min_len=0.03)
+
+    # Scheduled duck actions: list of dicts {a, b, gap_a, gap_b, duck_db, fade, kind, detail}
+    actions: list[dict] = []
+
+    def _find_owning_gap(t0: float, t1: float) -> tuple[float, float]:
+        for ga, gb in gaps_out:
+            if ga - 1e-3 <= t0 and t1 <= gb + 1e-3:
+                return ga, gb
+        # Fallback for confirmed transcript events that sit right inside a tiny non-word gap
+        return t0, t1
+
+    for oa, ob, ev_txt in confirmed_mouth_spans:
+        ga, gb = _find_owning_gap(oa, ob)
+        actions.append({
+            "a": oa, "b": ob, "gap_a": ga, "gap_b": gb,
+            "duck_db": duck_db, "fade": 0.020, "kind": "event_mouth", "detail": ev_txt,
+        })
+
+    # 2. Fast single-pass 3-band 16kHz extraction via FFmpeg for DSP detection strictly inside gaps_out
+    if gaps_out:
+        sr_a = 16000
+        hop = 160  # 10ms frames
+        pid = os.getpid()
+        p_raw = work_dir / f"_dsp_raw_{pid}.s16"
+        p_lo = work_dir / f"_dsp_lo_{pid}.s16"
+        p_mid = work_dir / f"_dsp_mid_{pid}.s16"
+        p_hi = work_dir / f"_dsp_hi_{pid}.s16"
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-loglevel", "error", "-y", "-i", str(voice_wav_path),
+                    "-filter_complex",
+                    (
+                        f"[0:a]aresample={sr_a},pan=mono|c0=0.5*c0+0.5*c1,asplit=4[ar][al][am][ah];"
+                        "[al]highpass=f=120,lowpass=f=600[blo];"
+                        "[am]highpass=f=1000,lowpass=f=4500[bmid];"
+                        "[ah]highpass=f=2500,lowpass=f=7800[bhi]"
+                    ),
+                    "-map", "[ar]", "-f", "s16le", "-acodec", "pcm_s16le", str(p_raw),
+                    "-map", "[blo]", "-f", "s16le", "-acodec", "pcm_s16le", str(p_lo),
+                    "-map", "[bmid]", "-f", "s16le", "-acodec", "pcm_s16le", str(p_mid),
+                    "-map", "[bhi]", "-f", "s16le", "-acodec", "pcm_s16le", str(p_hi),
+                ],
+                check=True, capture_output=True, text=True,
+            )
+            raw_a = array.array("h"); raw_a.frombytes(p_raw.read_bytes())
+            lo_a = array.array("h"); lo_a.frombytes(p_lo.read_bytes())
+            mid_a = array.array("h"); mid_a.frombytes(p_mid.read_bytes())
+            hi_a = array.array("h"); hi_a.frombytes(p_hi.read_bytes())
+            n_fr = min(len(raw_a), len(lo_a), len(mid_a), len(hi_a)) // hop
+
+            # Reference speech level from word frames
+            speech_vals = []
+            for wa, wb in word_out:
+                f0 = max(0, int(wa * 100))
+                f1 = min(n_fr, int(wb * 100))
+                for f in range(f0, f1, 5):
+                    rdb, _ = _frame_rms_peak_db(raw_a, f, hop)
+                    if rdb > -50.0:
+                        speech_vals.append(rdb)
+            speech_rms_db = _percentile(speech_vals, 0.50, -24.0)
+
+            # Analyze only frames inside non-speech gaps
+            gap_frame_data: dict[int, tuple[float, float, float, float]] = {}
+            lo_vals, mid_vals, hi_vals = [], [], []
+            gap_fr_ranges: list[tuple[float, float, int, int]] = []
+            for ga, gb in gaps_out:
+                f0 = max(0, int(math.ceil(ga * 100.0)))
+                f1 = min(n_fr, int(math.floor(gb * 100.0)))
+                if f1 <= f0:
+                    continue
+                gap_fr_ranges.append((ga, gb, f0, f1))
+                for f in range(f0, f1):
+                    ldb, _ = _frame_rms_peak_db(lo_a, f, hop)
+                    mdb, _ = _frame_rms_peak_db(mid_a, f, hop)
+                    hdb, hpk = _frame_rms_peak_db(hi_a, f, hop)
+                    gap_frame_data[f] = (ldb, mdb, hdb, hpk)
+                    lo_vals.append(ldb)
+                    mid_vals.append(mdb)
+                    hi_vals.append(hdb)
+
+            floor_lo = max(-72.0, min(-38.0, _percentile(lo_vals, 0.25, -58.0)))
+            floor_mid = max(-72.0, min(-38.0, _percentile(mid_vals, 0.25, -58.0)))
+            floor_hi = max(-74.0, min(-42.0, _percentile(hi_vals, 0.25, -62.0)))
+
+            used_spans = [(ac["a"], ac["b"]) for ac in actions]
+
+            for ga, gb, f0, f1 in gap_fr_ranges:
+                # 2A. Swallow / gulp (100-380ms low-mid dominant dull thump + wet high component, non-periodic)
+                # Run before click detector so a swallow's sharp onset is not fragmented into a tiny click
+                if enabled:
+                    sw_th = max(-48.0, floor_lo + 10.0)
+                    sw_fs = [
+                        f for f in range(f0, f1)
+                        if gap_frame_data[f][0] >= sw_th and gap_frame_data[f][0] >= gap_frame_data[f][1]
+                    ]
+                    for g0, g1 in _group_frames(sw_fs, max_gap=2):
+                        n_c = g1 - g0 + 1
+                        if not (10 <= n_c <= 38):
+                            continue
+                        t0 = max(ga, g0 * 0.01)
+                        t1 = min(gb, (g1 + 1) * 0.01)
+                        if _spans_overlap(t0, t1, used_spans):
+                            continue
+                        wet_hi = max(
+                            (gap_frame_data[nf][2] for nf in range(max(f0, g0 - 3), min(f1, g1 + 4))),
+                            default=-96.0,
+                        )
+                        if wet_hi < max(-56.0, floor_hi + 6.0):
+                            continue
+                        if _is_periodic_voiced(raw_a, g0, g1, hop):
+                            continue
+                        peak_lo = max(gap_frame_data[f][0] for f in range(g0, g1 + 1))
+                        used_spans.append((t0, t1))
+                        actions.append({
+                            "a": t0, "b": t1, "gap_a": ga, "gap_b": gb,
+                            "duck_db": duck_db, "fade": 0.025, "kind": "dsp_swallow",
+                            "detail": f"lo={peak_lo:.1f}dB",
+                        })
+
+                # 2B. Lip smack / click (short 10-90ms high-band impulse, high-dominant)
+                if enabled:
+                    click_th = max(-52.0, floor_hi + 12.0)
+                    click_fs = [
+                        f for f in range(f0, f1)
+                        if gap_frame_data[f][2] >= click_th and gap_frame_data[f][2] >= gap_frame_data[f][0] + 3.0
+                    ]
+                    for g0, g1 in _group_frames(click_fs, max_gap=1):
+                        n_c = g1 - g0 + 1
+                        if not (1 <= n_c <= 9):
+                            continue
+                        peak_hi = max(gap_frame_data[f][2] for f in range(g0, g1 + 1))
+                        max_crest = max(gap_frame_data[f][3] - gap_frame_data[f][2] for f in range(g0, g1 + 1))
+                        # Check contrast against immediate neighbors inside gap
+                        nbrs = [
+                            gap_frame_data[nf][2]
+                            for nf in (g0 - 3, g0 - 2, g1 + 2, g1 + 3)
+                            if nf in gap_frame_data
+                        ]
+                        edge_contrast = (peak_hi - min(nbrs)) if nbrs else (peak_hi - floor_hi)
+                        if edge_contrast < 6.0 and max_crest < 7.0:
+                            continue
+                        t0 = max(ga, g0 * 0.01 - 0.005)
+                        t1 = min(gb, (g1 + 1) * 0.01 + 0.005)
+                        if _spans_overlap(t0, t1, used_spans):
+                            continue
+                        used_spans.append((t0, t1))
+                        actions.append({
+                            "a": t0, "b": t1, "gap_a": ga, "gap_b": gb,
+                            "duck_db": duck_db, "fade": 0.014, "kind": "dsp_click",
+                            "detail": f"hi={peak_hi:.1f}dB",
+                        })
+
+                # 2C. Harsh inhale / debreath (140-550ms broadband 1-4.5kHz aperiodic breath)
+                if debreath_db < -0.1:
+                    br_th = max(-46.0, floor_mid + 10.0, speech_rms_db - 22.0)
+                    br_fs = [
+                        f for f in range(f0, f1)
+                        if gap_frame_data[f][1] >= br_th and gap_frame_data[f][1] >= gap_frame_data[f][0] + 2.0
+                    ]
+                    for g0, g1 in _group_frames(br_fs, max_gap=2):
+                        n_c = g1 - g0 + 1
+                        if not (14 <= n_c <= 55):
+                            continue
+                        t0 = max(ga, g0 * 0.01)
+                        t1 = min(gb, (g1 + 1) * 0.01)
+                        if _spans_overlap(t0, t1, used_spans):
+                            continue
+                        if _is_periodic_voiced(raw_a, g0, g1, hop):
+                            continue
+                        peak_mid = max(gap_frame_data[f][1] for f in range(g0, g1 + 1))
+                        used_spans.append((t0, t1))
+                        actions.append({
+                            "a": t0, "b": t1, "gap_a": ga, "gap_b": gb,
+                            "duck_db": debreath_db, "fade": 0.030, "kind": "dsp_breath",
+                            "detail": f"mid={peak_mid:.1f}dB",
+                        })
+        finally:
+            for pf in (p_raw, p_lo, p_mid, p_hi):
+                pf.unlink(missing_ok=True)
+
+    # 3. Apply smooth raised-cosine micro-ducking envelope in-place on vL/vR, strictly clamped inside gaps
+    by_gap: dict[tuple[float, float], list[dict]] = {}
+    for ac in actions:
+        by_gap.setdefault((ac["gap_a"], ac["gap_b"]), []).append(ac)
+
+    for (ga, gb), g_actions in by_gap.items():
+        gi0 = max(0, int(round(ga * SR)))
+        gi1 = min(total_samp, int(round(gb * SR)))
+        glen = gi1 - gi0
+        if glen <= 0:
+            continue
+        env = array.array("f", [1.0]) * glen
+        for ac in g_actions:
+            gain_lin = 10.0 ** (ac["duck_db"] / 20.0)
+            i_a = max(gi0, int(round(ac["a"] * SR)))
+            i_b = min(gi1, int(round(ac["b"] * SR)))
+            if i_b <= i_a:
+                continue
+            fade_n = int(round(ac["fade"] * SR))
+            fi_start = max(gi0, i_a - fade_n)
+            fo_end = min(gi1, i_b + fade_n)
+            # Fade down
+            dn = i_a - fi_start
+            for k in range(dn):
+                u = k / max(1, dn)
+                g = gain_lin + (1.0 - gain_lin) * 0.5 * (1.0 + math.cos(math.pi * u))
+                idx = (fi_start + k) - gi0
+                if g < env[idx]:
+                    env[idx] = g
+            # Hold
+            for i in range(i_a, i_b):
+                idx = i - gi0
+                if gain_lin < env[idx]:
+                    env[idx] = gain_lin
+            # Fade up
+            un = fo_end - i_b
+            for k in range(un):
+                u = k / max(1, un)
+                g = gain_lin + (1.0 - gain_lin) * 0.5 * (1.0 - math.cos(math.pi * u))
+                idx = (i_b + k) - gi0
+                if g < env[idx]:
+                    env[idx] = g
+        for k in range(glen):
+            g = env[k]
+            if g < 0.9999:
+                vL[gi0 + k] *= g
+                vR[gi0 + k] *= g
+
+    actions.sort(key=lambda x: x["a"])
+    by_kind: dict[str, int] = {}
+    for ac in actions:
+        by_kind[ac["kind"]] = by_kind.get(ac["kind"], 0) + 1
+    n_breath = by_kind.get("dsp_breath", 0)
+    n_mouth = len(actions) - n_breath
+    samples = [
+        {
+            "kind": ac["kind"],
+            "out_a": round(ac["a"], 3),
+            "out_b": round(ac["b"], 3),
+            "duck_db": round(ac["duck_db"], 1),
+            "detail": ac["detail"],
+        }
+        for ac in actions[:15]
+    ]
+    return {
+        "enabled": enabled,
+        "debreath_db": debreath_db,
+        "mouth_noise_events_suppressed": n_mouth,
+        "debreath_suppressed": n_breath,
+        "by_kind": by_kind,
+        "samples": samples,
+    }
+
+
+def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path, audio_events: list[dict] | None = None) -> dict:
     """Assemble cut audio, balance speakers, mix BGM/SFX, and apply loudness normalization."""
     acfg = spec.get("audio") or {}
     fps = timeline["fps"]
@@ -403,6 +866,14 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
         vR[i] *= v_gain
 
     write_wav_stereo_f32(str(voice_tmp), vL, vR)
+
+    # Optional non-speech mouth noise (lip click, swallow) and harsh breath micro-ducking
+    if audio_events is None:
+        audio_events = load_transcript_events(spec.get("transcript"))
+    mouth_rep = _apply_mouth_noise_and_debreath(vL, vR, voice_tmp, timeline, words, audio_events, acfg, work_dir)
+    if mouth_rep["mouth_noise_events_suppressed"] or mouth_rep["debreath_suppressed"]:
+        write_wav_stereo_f32(str(voice_tmp), vL, vR)
+
     vm = measure_audio(str(voice_tmp))
     voice_lufs = vm["lufs"] if vm["lufs"] is not None else -26.0
 
@@ -630,6 +1101,9 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
         "lufs_ok": mm["lufs"] is not None and (target_master - 1.5 <= mm["lufs"] <= target_master + 1.5),
         "peak_ok": mm["true_peak"] is not None and mm["true_peak"] <= -1.0,
         "cut_seams": boundaries,
+        "mouth_noise": mouth_rep,
+        "mouth_noise_events_suppressed": mouth_rep["mouth_noise_events_suppressed"],
+        "debreath_suppressed": mouth_rep["debreath_suppressed"],
         "bgm": bgm_report,
         "sfx": sfx_report,
     }
