@@ -42,6 +42,14 @@ def write_report(spec: dict, timeline: dict, audio_rep: dict, cap_rep: dict, ren
         f"- Voice pre-mix gain: {audio_rep['voice_norm_gain_db']:+.2f} dB (pre-master {audio_rep['voice_lufs_before_master']} LUFS)",
         f"- Master gain: {audio_rep['master_gain_db']:+.2f} dB",
     ]
+    if audio_rep.get("cut_seams"):
+        seams = audio_rep["cut_seams"]
+        by_mode = {}
+        for sm in seams:
+            m = sm.get("mode", "hard")
+            by_mode[m] = by_mode.get(m, 0) + 1
+        summary = ", ".join(f"{k}: {v}" for k, v in sorted(by_mode.items()))
+        lines.append(f"- Cut audio transitions ({len(seams)} cuts): {summary}")
     if audio_rep.get("speaker_adjustments"):
         lines.append("- Multi-speaker leveling:")
         for sa in audio_rep["speaker_adjustments"]:

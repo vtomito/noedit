@@ -88,6 +88,8 @@ def build_timeline(spec: dict, vmeta: dict) -> dict:
             "out_a": round(out_fa / fps, 4),
             "out_b": round(out_fb / fps, 4),
             "overlap_prev": overlap_fr,
+            "j_cut_sec": float(c["j_cut_sec"]) if c.get("j_cut_sec") is not None else None,
+            "l_cut_sec": float(c["l_cut_sec"]) if c.get("l_cut_sec") is not None else None,
         })
         acc_fr = out_fb
 

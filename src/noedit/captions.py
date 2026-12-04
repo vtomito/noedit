@@ -1,6 +1,7 @@
 """Caption and overlay RGBA PNG renderer with pre-render automated validation."""
 import os
 import random
+import re
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -279,6 +280,17 @@ def _draw_segmented_line(
     return total_w, vis_h
 
 
+def _has_disallowed_period(text: str) -> bool:
+    """Return True if text contains a sentence-ending or stray period while allowing decimals, versions, ellipsis, domains, and Q./A. prefixes."""
+    if "." not in text:
+        return False
+    s = re.sub(r"\.{2,}", "", text)
+    s = re.sub(r"(?<=\d)\.(?=\d)", "", s)
+    s = re.sub(r"(?:^|(?<=\s))(?:[A-Za-z]|Dr|Mr|Mrs|Ms|St|No|vs)\.(?=\s)", "", s)
+    s = re.sub(r"(?<=[A-Za-z0-9])\.(?=[A-Za-z]{2,})", "", s)
+    return "." in s
+
+
 def _px(val: float, rs: float, lo: int = 1) -> int:
     return max(lo, int(round(val * rs)))
 
@@ -369,9 +381,13 @@ def _render_sub_png(
     hl = sub.get("highlight")
     eff_box = sub.get("box_style") or box_style
 
+    base_text_col = hex_to_rgba(sub["color"], 255) if sub.get("color") else (255, 255, 255, 255)
+    hl_override = hex_to_rgba(sub["highlight_color"], 255) if sub.get("highlight_color") else None
+
     if st == "center_big":
         draw.rectangle([0, 0, W, H], fill=(10, 12, 16, 122))
         big_cy = int(H * 0.62)
+        hl_c = hl_override or red_rgba
         sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         sd = ImageDraw.Draw(sh)
         _draw_segmented_line(
@@ -386,31 +402,34 @@ def _render_sub_png(
         w_used, _ = _draw_segmented_line(
             draw, W / 2, big_cy, txt,
             fonts["center"], fonts["center"], hl,
-            (255, 255, 255, 255), red_rgba,
-            underline_hl=bool(hl), ul_gap=_px(13, rs), ul_h=_px(5, rs), ul_col=red_rgba,
+            base_text_col, hl_c,
+            underline_hl=bool(hl), ul_gap=_px(13, rs), ul_h=_px(5, rs), ul_col=hl_c,
         )
         img.save(out_path)
         return float(w_used)
 
     if st == "red":
+        hl_c = hl_override or red_rgba
         if hl and hl in txt:
             bf, hf = fonts["main_bold"], fonts["red"]
-            bc, hc = (255, 255, 255, 255), red_rgba
+            bc, hc = base_text_col, hl_c
         else:
             bf, hf = fonts["red"], fonts["red"]
-            bc, hc = red_rgba, red_rgba
-        box_alpha, pad_x, pad_y, ul, ul_col = 210, _px(32, rs), _px(16, rs), False, red_rgba
+            bc, hc = hl_c, hl_c
+        box_alpha, pad_x, pad_y, ul, ul_col = 210, _px(32, rs), _px(16, rs), False, hl_c
         use_clean = (eff_box in ("auto", "clean"))
     elif st == "bold":
         bf, hf = fonts["main_bold"], fonts["main_bold"]
-        bc, hc = (255, 255, 255, 255), (255, 255, 255, 255)
-        box_alpha, pad_x, pad_y, ul, ul_col = 205, _px(30, rs), _px(16, rs), False, (255, 255, 255, 230)
+        bc = base_text_col
+        hc = hl_override or base_text_col
+        box_alpha, pad_x, pad_y, ul, ul_col = 205, _px(30, rs), _px(16, rs), False, (hc[0], hc[1], hc[2], 230)
         use_clean = (eff_box == "clean")
     else:
         bf = fonts["main"]
         hf = fonts["main_bold"] if hl else fonts["main"]
-        bc = hc = (255, 255, 255, 255)
-        box_alpha, pad_x, pad_y, ul, ul_col = 196, _px(28, rs), _px(15, rs), bool(hl), (255, 255, 255, 235)
+        bc = base_text_col
+        hc = hl_override or base_text_col
+        box_alpha, pad_x, pad_y, ul, ul_col = 196, _px(28, rs), _px(15, rs), bool(hl), (hc[0], hc[1], hc[2], 235)
         use_clean = (eff_box == "clean")
 
     dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
@@ -449,13 +468,14 @@ def _render_sub_png(
         lb = str(sub["label"])
         lw, lh, lbb = _text_size(draw, lb, fonts["label"])
         ly = (y0 - lh - _px(16, rs)) if not use_clean else (y_center - vis_h / 2 - lh - _px(20, rs))
+        lbl_col = (base_text_col[0], base_text_col[1], base_text_col[2], 245) if sub.get("color") else (240, 244, 252, 245)
         img = _draw_shadow_text(
             img,
             W / 2 - lw / 2 - lbb[0],
             ly - lbb[1],
             lb,
             fonts["label"],
-            (240, 244, 252, 245),
+            lbl_col,
             stroke_w=2,
             rs=rs,
         )
@@ -1002,6 +1022,8 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
     allow_period = bool(ccfg.get("allow_period", True))
     single_line = bool(ccfg.get("single_line", True))
     min_dwell_sec = float(ccfg.get("min_dwell_sec", 0.45))
+    lead_sec = max(0.0, float(ccfg.get("lead_sec", 0.05)))
+    speaker_colors = {str(k): str(v) for k, v in (ccfg.get("speaker_colors") or {}).items() if v}
     ban_chars = [str(ch) for ch in (ccfg.get("ban_chars") or []) if ch]
     box_style = str(ccfg.get("box_style") or "auto")
     red_rgba = hex_to_rgba(ccfg.get("red_color") or DEFAULT_RED_HEX, 255)
@@ -1015,40 +1037,54 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
     subs = []
     for raw in ccfg.get("items") or []:
         if raw.get("out_a") is not None and raw.get("out_b") is not None:
-            oa, ob = float(raw["out_a"]), float(raw["out_b"])
-            seg = next((s for s in segs if s["out_a"] - 0.05 <= (oa + ob) / 2.0 <= s["out_b"] + 0.05), segs[0])
+            oa_raw, ob = float(raw["out_a"]), float(raw["out_b"])
+            seg = next((s for s in segs if s["out_a"] - 0.05 <= (oa_raw + ob) / 2.0 <= s["out_b"] + 0.05), segs[0])
         else:
             sa, sb = float(raw["src_a"]), float(raw["src_b"])
             seg = seg_for_src(timeline, (sa + sb) / 2.0)
             if seg is None:
                 continue
-            oa = src_to_out(timeline, max(sa, seg["src_a"]), seg)
+            oa_raw = src_to_out(timeline, max(sa, seg["src_a"]), seg)
             ob = src_to_out(timeline, min(sb + 0.16, seg["src_b"]), seg)
-        # Clamp inside cut boundaries with 1-frame margin
-        oa = round(max(seg["out_a"] + 0.033, oa), 3)
+        # Apply subtle 1-2 frame visual lead-in so captions feel responsive, clamped strictly inside cut boundaries
+        oa_unleaded = round(max(seg["out_a"] + 0.033, oa_raw), 3)
+        oa = round(max(seg["out_a"] + 0.033, oa_raw - lead_sec), 3)
         ob = round(min(seg["out_b"] - 0.033, ob), 3)
         if ob - oa < min_dwell_sec:
             oa = round(seg["out_a"] + 0.033, 3)
+            oa_unleaded = oa
             ob = round(seg["out_b"] - 0.033, 3)
         if ob - oa < min_dwell_sec:
             continue
+        spk = str(raw["speaker"]) if raw.get("speaker") is not None else None
+        col = raw.get("color") or (speaker_colors.get(spk) if spk else None)
         subs.append({
             "seg": seg["idx"],
             "scene": seg["scene"],
             "a": oa,
+            "_orig_a": oa_unleaded,
             "b": ob,
             "text": str(raw["text"]),
             "style": str(raw.get("style") or "normal"),
             "highlight": raw.get("highlight"),
+            "highlight_color": raw.get("highlight_color"),
             "label": raw.get("label"),
             "box_style": raw.get("box_style"),
+            "speaker": spk,
+            "color": col,
         })
 
-    # Sort chronologically and resolve tiny overlaps
+    # Sort chronologically and resolve tiny overlaps without letting lead_sec squeeze a previous caption below min_dwell_sec
     subs.sort(key=lambda x: x["a"])
     for i in range(len(subs) - 1):
         if subs[i]["b"] > subs[i + 1]["a"] - 0.04:
-            subs[i]["b"] = round(subs[i + 1]["a"] - 0.04, 3)
+            min_next_a = subs[i]["a"] + min_dwell_sec + 0.04
+            if subs[i + 1]["a"] < min_next_a <= subs[i + 1]["_orig_a"]:
+                subs[i + 1]["a"] = round(min_next_a, 3)
+            if subs[i]["b"] > subs[i + 1]["a"] - 0.04:
+                subs[i]["b"] = round(subs[i + 1]["a"] - 0.04, 3)
+    for s in subs:
+        s.pop("_orig_a", None)
 
     # Validate and render PNGs
     errors = []
@@ -1060,7 +1096,7 @@ def build_and_check_captions(spec: dict, timeline: dict, work_dir: Path) -> dict
         for ch in ban_chars:
             if ch in txt or ch in lbl:
                 errors.append(f"Banned character {ch!r} in caption {i}: {txt}")
-        if not allow_period and "." in txt:
+        if not allow_period and _has_disallowed_period(txt):
             errors.append(f"Period disallowed in caption {i}: {txt}")
         if single_line and "\n" in txt:
             errors.append(f"Multi-line caption disallowed in caption {i}: {txt}")

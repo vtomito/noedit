@@ -194,6 +194,98 @@ def _apply_multi_speaker_leveling(vL, vR, voice_wav_path, timeline, words):
     return adjustments
 
 
+def _compute_cut_seams(segs: list[dict], acfg: dict, words: list[dict], fps: int, src_total_samp: int | None) -> list[dict]:
+    """Compute per-boundary audio pre-roll (J-cut) and post-roll (L-cut) samples with optional word-overlap guarding."""
+    seam_overlap_sec = max(0.0, float(acfg.get("seam_overlap_sec", 0.10)))
+    half_seam_sec = seam_overlap_sec / 2.0
+    default_j = max(0.0, float(acfg.get("j_cut_sec", 0.0)))
+    default_l = max(0.0, float(acfg.get("l_cut_sec", 0.0)))
+    scene_j = max(0.0, float(acfg.get("scene_j_cut_sec", 0.0)))
+    scene_l = max(0.0, float(acfg.get("scene_l_cut_sec", 0.0)))
+    word_guard = bool(acfg.get("overlap_word_guard", True))
+    guard_margin = max(0.0, float(acfg.get("overlap_guard_margin_sec", 0.02)))
+    src_dur = (src_total_samp / SR) if src_total_samp else None
+
+    word_starts = sorted(w["start"] for w in words) if words else []
+    word_ends = sorted(w["end"] for w in words) if words else []
+
+    def _safe_pre_limit(src_a: float) -> float:
+        lim = src_a
+        if word_guard and word_ends:
+            prev_end = None
+            for we in word_ends:
+                if we <= src_a + 0.02:
+                    prev_end = we
+                else:
+                    break
+            if prev_end is not None:
+                lim = min(lim, max(0.0, src_a - prev_end - guard_margin))
+        return max(0.0, lim)
+
+    def _safe_post_limit(src_b: float) -> float:
+        lim = (src_dur - src_b) if src_dur is not None else 10.0
+        if word_guard and word_starts:
+            next_start = None
+            for ws in word_starts:
+                if ws >= src_b - 0.02:
+                    next_start = ws
+                    break
+            if next_start is not None:
+                lim = min(lim, max(0.0, next_start - src_b - guard_margin))
+        return max(0.0, lim)
+
+    # boundaries[k] describes the cut between segs[k-1] and segs[k] for k in 1..len(segs)-1
+    boundaries = []
+    for k in range(1, len(segs)):
+        prev_s = segs[k - 1]
+        cur_s = segs[k]
+        if cur_s["overlap_prev"] > 0:
+            boundaries.append({"idx": k, "mode": "dissolve", "pre_sec": 0.0, "post_sec": 0.0, "half_sec": 0.0})
+            continue
+
+        is_scene_change = (cur_s["scene"] != prev_s["scene"])
+        req_j = cur_s.get("j_cut_sec")
+        if req_j is None:
+            req_j = scene_j if (is_scene_change and scene_j > 0) else default_j
+        req_l = prev_s.get("l_cut_sec")
+        if req_l is None:
+            req_l = scene_l if (is_scene_change and scene_l > 0) else default_l
+
+        want_pre = max(half_seam_sec, max(0.0, float(req_j)))
+        want_post = max(half_seam_sec, max(0.0, float(req_l)))
+
+        prev_out_dur = (prev_s["out_fb"] - prev_s["out_fa"]) / fps
+        cur_out_dur = (cur_s["out_fb"] - cur_s["out_fa"]) / fps
+        max_pre_out = prev_out_dur * 0.45
+        max_post_out = cur_out_dur * 0.45
+
+        eff_pre = min(want_pre, max_pre_out, _safe_pre_limit(cur_s["src_a"]) / max(0.25, cur_s["speed"]))
+        eff_post = min(want_post, max_post_out, _safe_post_limit(prev_s["src_b"]) / max(0.25, prev_s["speed"]))
+        eff_half = min(half_seam_sec, max_pre_out, max_post_out)
+
+        if eff_pre > half_seam_sec + 1e-3 and eff_post > half_seam_sec + 1e-3:
+            mode = "jl_cut"
+        elif eff_pre > half_seam_sec + 1e-3:
+            mode = "j_cut"
+        elif eff_post > half_seam_sec + 1e-3:
+            mode = "l_cut"
+        elif eff_pre > 1e-4 or eff_post > 1e-4:
+            mode = "seam_overlap"
+        else:
+            mode = "hard"
+
+        boundaries.append({
+            "idx": k,
+            "out_t": round(cur_s["out_a"], 3),
+            "scene_change": is_scene_change,
+            "mode": mode,
+            "pre_sec": round(eff_pre, 4),
+            "post_sec": round(eff_post, 4),
+            "half_sec": round(eff_half, 4),
+        })
+    return boundaries
+
+
 def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) -> dict:
     """Assemble cut audio, balance speakers, mix BGM/SFX, and apply loudness normalization."""
     acfg = spec.get("audio") or {}
@@ -211,31 +303,81 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
     if has_1x:
         src_L, src_R = decode_audio_f32(src_path, work_dir)
 
+    boundaries = _compute_cut_seams(segs, acfg, words, fps, len(src_L) if src_L is not None else None)
     vL = _zeros_f32(total_samp)
     vR = _zeros_f32(total_samp)
 
     for seg in segs:
+        idx = seg["idx"]
         oa = int(round(seg["out_fa"] * SR / fps))
         n_target = int(round((seg["out_fb"] - seg["out_fa"]) * SR / fps))
+
+        prev_b = boundaries[idx - 1] if idx > 0 else None
+        next_b = boundaries[idx] if idx < len(segs) - 1 else None
+
+        pre_n = int(round(prev_b["pre_sec"] * SR)) if (prev_b and prev_b["mode"] != "dissolve") else 0
+        post_n = int(round(next_b["post_sec"] * SR)) if (next_b and next_b["mode"] != "dissolve") else 0
+        pre_n = min(pre_n, oa)
+        post_n = min(post_n, max(0, total_samp - (oa + n_target)))
+
         if abs(seg["speed"] - 1.0) <= 1e-3:
             sa = int(round(seg["src_fa"] * SR / fps))
-            seg_L = src_L[sa: sa + n_target]
-            seg_R = src_R[sa: sa + n_target]
+            src_start = max(0, sa - pre_n)
+            actual_pre = sa - src_start
+            src_end = min(len(src_L), sa + n_target + post_n)
+            seg_L = src_L[src_start:src_end]
+            seg_R = src_R[src_start:src_end]
         else:
-            dur_src = (seg["src_fb"] - seg["src_fa"]) / fps
-            seg_L, seg_R = decode_audio_f32(src_path, work_dir, dur_limit=dur_src, atempo=seg["speed"], start_sec=seg["src_a"])
-        n = min(len(seg_L), n_target, total_samp - oa)
-        in_fade = int(seg["overlap_prev"] * SR / fps) if seg["overlap_prev"] > 0 else seam_fade_n
-        nxt = segs[seg["idx"] + 1] if seg["idx"] + 1 < len(segs) else None
-        out_fade = int(nxt["overlap_prev"] * SR / fps) if (nxt and nxt["overlap_prev"] > 0) else seam_fade_n
+            pre_src = (pre_n / SR) * seg["speed"]
+            post_src = (post_n / SR) * seg["speed"]
+            src_start_sec = max(0.0, seg["src_a"] - pre_src)
+            actual_pre = int(round((seg["src_a"] - src_start_sec) / seg["speed"] * SR))
+            dur_src = (seg["src_fb"] - seg["src_fa"]) / fps + (seg["src_a"] - src_start_sec) + post_src
+            seg_L, seg_R = decode_audio_f32(src_path, work_dir, dur_limit=dur_src, atempo=seg["speed"], start_sec=src_start_sec)
+
+        out_start = oa - actual_pre
+        n = min(len(seg_L), total_samp - out_start)
+        if n <= 0:
+            continue
+
+        # Equal-power fade-in / fade-out windows:
+        # - Dissolve: fade across overlap_prev frames
+        # - True seam / J-cut / L-cut: fade-in spans [C - pre, C + min(post_prev, half)],
+        #   fade-out spans [C_next - min(pre_next, half), C_next + post]
+        # - Legacy (seam_overlap_sec == 0) or first/last edge: short seam_fade_n
+        if seg["overlap_prev"] > 0:
+            in_fade = int(seg["overlap_prev"] * SR / fps)
+            in_cos = True
+        elif prev_b and (prev_b["pre_sec"] > 0 or prev_b["post_sec"] > 0):
+            in_fade = actual_pre + int(round(min(prev_b["post_sec"], prev_b["half_sec"]) * SR))
+            in_cos = True
+        else:
+            in_fade = seam_fade_n
+            in_cos = False
+
+        nxt = segs[idx + 1] if idx + 1 < len(segs) else None
+        if nxt and nxt["overlap_prev"] > 0:
+            out_fade = int(nxt["overlap_prev"] * SR / fps)
+            out_cos = True
+        elif next_b and (next_b["pre_sec"] > 0 or next_b["post_sec"] > 0):
+            actual_post = max(0, n - actual_pre - n_target)
+            out_fade = int(round(min(next_b["pre_sec"], next_b["half_sec"]) * SR)) + actual_post
+            out_cos = True
+        else:
+            out_fade = seam_fade_n
+            out_cos = False
+
+        half_pi = math.pi * 0.5
         for i in range(n):
             g = 1.0
-            if i < in_fade:
-                g *= i / max(1, in_fade)
-            if i >= n - out_fade:
-                g *= (n - 1 - i) / max(1, out_fade)
-            vL[oa + i] += seg_L[i] * g
-            vR[oa + i] += seg_R[i] * g
+            if in_fade > 0 and i < in_fade:
+                u = i / max(1, in_fade)
+                g *= math.sin(u * half_pi) if in_cos else u
+            if out_fade > 0 and i >= n - out_fade:
+                u = (n - 1 - i) / max(1, out_fade)
+                g *= math.sin(u * half_pi) if out_cos else u
+            vL[out_start + i] += seg_L[i] * g
+            vR[out_start + i] += seg_R[i] * g
 
     # Free full-source decoded audio immediately after assembling voice timeline
     src_L = src_R = None
@@ -487,6 +629,7 @@ def master_audio(spec: dict, timeline: dict, words: list[dict], work_dir: Path) 
         "master_lra": mm["lra"],
         "lufs_ok": mm["lufs"] is not None and (target_master - 1.5 <= mm["lufs"] <= target_master + 1.5),
         "peak_ok": mm["true_peak"] is not None and mm["true_peak"] <= -1.0,
+        "cut_seams": boundaries,
         "bgm": bgm_report,
         "sfx": sfx_report,
     }

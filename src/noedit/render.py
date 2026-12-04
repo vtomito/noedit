@@ -32,6 +32,21 @@ def detect_encoder(spec: dict) -> tuple[str, list[str]]:
     return "libx264", ["-c:v", "libx264", "-preset", "veryfast", "-crf", crf, "-profile:v", "high", "-level", "4.1"]
 
 
+def _ease_expr(u: str, mode: str) -> str:
+    """Return an FFmpeg zoompan easing expression mapping u in [0, 1] to [0, 1]."""
+    m = str(mode or "smooth").lower().strip()
+    if m == "linear":
+        return f"({u})"
+    if m in ("snap_in", "ease_out"):
+        return f"(1-pow(1-({u}),3))"
+    if m in ("snap_out", "ease_in"):
+        return f"(pow(({u}),3))"
+    if m == "punch":
+        v = f"max(0,(({u})-0.25)/0.75)"
+        return f"if(lte({u},0.25),1-pow(1-min(1,({u})*4),3),1-({v})*({v})*(3-2*({v})))"
+    return f"(({u})*({u})*(3-2*({u})))"
+
+
 def _zoom_map(spec: dict, timeline: dict) -> tuple[dict, dict]:
     W, H = timeline["width"], timeline["height"]
     cam = spec.get("camera") or {}
@@ -50,12 +65,41 @@ def _zoom_map(spec: dict, timeline: dict) -> tuple[dict, dict]:
             "z1": z1,
             "t0": float(z.get("t0", 0.0)),
             "t1": float(z.get("t1", 1.0)),
+            "ease": str(z.get("ease") or "smooth").lower(),
             "eye": z.get("eye") or eye,
             "crop_x": float(z.get("crop_x", default_crop_x)),
             "desc": z.get("desc") or "",
         }
+
+    # Optional micro punch-in alternation on consecutive hard jump-cuts (locked on eye)
+    raw_punch = cam.get("jump_cut_punch", 0.0)
+    if raw_punch is True:
+        punch_mul = 1.07
+    elif raw_punch in (False, None):
+        punch_mul = 0.0
+    else:
+        punch_mul = float(raw_punch)
+    punch_same_scene = bool(cam.get("jump_cut_punch_same_scene_only", True))
+    seg_scales = {}
+    eff_base = min(max_scale, base_scale)
+    if punch_mul > 1.001:
+        punched = False
+        segs = timeline.get("segs") or []
+        for i, s in enumerate(segs):
+            idx = s["idx"]
+            if i == 0 or idx in zmap or s.get("overlap_prev", 0) > 0:
+                punched = False
+                continue
+            if punch_same_scene and s.get("scene") != segs[i - 1].get("scene"):
+                punched = False
+                continue
+            punched = not punched
+            if punched:
+                seg_scales[idx] = min(max_scale, eff_base * punch_mul)
+
     meta = {
-        "base_scale": min(max_scale, base_scale),
+        "base_scale": eff_base,
+        "seg_scales": seg_scales,
         "handheld_px": hh_px,
         "eye": eye,
         "max_scale": max_scale,
@@ -99,7 +143,7 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
         ex, ey = z["eye"]
         span = max(0.05, t1 - t0)
         u = f"min(1,max(0,(in/{FPS}-{t0:.3f})/{span:.3f}))"
-        ease = f"(({u})*({u})*(3-2*({u})))"
+        ease = _ease_expr(u, z.get("ease") or "smooth")
         z_expr = f"({z0:.4f}+({z1 - z0:.4f})*{ease})"
         ex2, ey2 = ex * (ow / W), ey * (oh / VH)
         if hh > 0.01:
@@ -114,14 +158,14 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
             f"{pre_chain},"
             f"scale={ow}:{oh}:force_original_aspect_ratio=increase:flags=bicubic,crop={ow}:{oh}:x='(iw-ow)*{cx_ratio:.4f}',"
             f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d=1:s={W}x{VH}:fps={FPS}{pad_tail},"
-            f"setpts=PTS-STARTPTS[{label_out}]"
+            f"setsar=1,setpts=PTS-STARTPTS[{label_out}]"
         )
 
-    bs = cam_meta["base_scale"]
+    bs = cam_meta.get("seg_scales", {}).get(seg["idx"], cam_meta["base_scale"])
     ex, ey = cam_meta["eye"]
     cx_ratio = max(0.0, min(1.0, float(cam_meta.get("crop_x", 0.5))))
     if hh <= 0.01 and abs(bs - 1.0) <= 1e-3:
-        return f"{pre_chain},scale={W}:{VH}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{VH}:x='(iw-ow)*{cx_ratio:.4f}'{pad_tail},setpts=PTS-STARTPTS[{label_out}]"
+        return f"{pre_chain},scale={W}:{VH}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{VH}:x='(iw-ow)*{cx_ratio:.4f}'{pad_tail},setsar=1,setpts=PTS-STARTPTS[{label_out}]"
 
     sw = int(round(ow * bs / 2)) * 2
     sh = int(round(oh * bs / 2)) * 2
@@ -138,7 +182,7 @@ def _seg_video_filter(seg: dict, cam_meta: dict, zmap: dict, timeline: dict, lab
         f"{pre_chain},"
         f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=bicubic,crop={sw}:{sh}:x='(iw-ow)*{cx_ratio:.4f}',"
         f"crop={ow}:{oh}:x='{x_expr}':y='{y_expr}',"
-        f"scale={W}:{VH}:flags=lanczos{pad_tail},setpts=PTS-STARTPTS[{label_out}]"
+        f"scale={W}:{VH}:flags=lanczos{pad_tail},setsar=1,setpts=PTS-STARTPTS[{label_out}]"
     )
 
 
